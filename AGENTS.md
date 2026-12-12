@@ -5,3 +5,4 @@
 - Ask Daniel to make design choices whenever a task may involve them. In particular, leave higher-level design decisions to Daniel rather than deciding or implementing them unilaterally. If a design question arises during implementation, pause and ask before proceeding with the affected choice.
 - Keep backend tasks focused on the backend and update the relevant backend documentation as work is completed.
 - After making code changes, run the relevant tests before finishing and report the commands and results.
+- Run WaTauri with `bun run dev:app` from `whatsapp-tauri`. The dev sidecar shares `~/.local/share/watauri-dev` across worktrees. Quit the running app from the tray before launching another worktree's sidecar. Use `WATAURI_DEV_BACKEND=external bun run dev:app` to open a desktop frontend against an already-running backend. See [backend development data](whatsapp-tauri/src-go/backend.md#shared-development-data) for setup and migration.

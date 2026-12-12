@@ -88,7 +88,18 @@ pub fn run() {
                 setup_tray(app)?;
                 desktop_notifications::setup(app)?;
             }
+            #[cfg(debug_assertions)]
+            if std::env::var("WATAURI_DEV_BACKEND").as_deref() == Ok("external") {
+                app.manage(BackendChild(Mutex::new(None)));
+                return Ok(());
+            }
             let sidecar = app.shell().sidecar("backend")?;
+            #[cfg(debug_assertions)]
+            let sidecar = {
+                let data_dir = app.path().home_dir()?.join(".local/share/watauri-dev");
+                std::fs::create_dir_all(&data_dir)?;
+                sidecar.current_dir(data_dir)
+            };
             let (mut rx, child) = sidecar.spawn()?;
             app.manage(BackendChild(Mutex::new(Some(child))));
             tauri::async_runtime::spawn(async move {

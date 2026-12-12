@@ -718,3 +718,33 @@ These are common statuses, not an exhaustive mapping. For example, invalid curso
 2. **Phase 4** — Text sending and read receipts are implemented. Typing, archive/star, and media upload/download are not implemented.
 
 3. **Phase 5** — FTS5 storage/query code exists, but there is no search HTTP endpoint; custom groups and bulk actions are not implemented.
+
+## Catch-up diagnostics
+
+Set `WATAURI_LOG_SYNC_TIMING=1` in the Go backend's environment before starting it.
+The logs then include offline sync preview and completion counts, message timestamps
+and application handler durations, and history chunk durations split into message
+parsing, persistence, and other work such as metadata writes. Compare the offline
+preview and completion log timestamps to measure that part of a reconnect. The
+message timing includes the store call and realtime publication. The history
+timing starts after whatsmeow delivers the decoded chunk, so it excludes notification
+queue time, download, and decompression. The timestamps on messages show their age,
+which can include time the client was offline.
+
+From `whatsapp-tauri/src-go`, run
+`go test -run '^$' -bench '^BenchmarkHistoryMessagePersistenceOnDisk$' -benchmem`
+to compare one transaction per message with the history batch writer using a
+temporary SQLite database in WAL mode. This isolates persistence. It excludes
+WhatsApp delivery and concurrent load and uses the history writer's unread policy.
+
+Decoded history chunks enter a FIFO queue so whatsmeow can download the next
+chunk while the backend imports the current one. Admission counts the active
+chunk and allows up to four chunks and 16 MiB of serialized protobuf size.
+A chunk above that budget runs alone. Serialized size estimates memory use and
+the download loop can hold an additional chunk while waiting for admission.
+
+The worker commits up to 100 history messages per transaction. Waiting current
+message handlers get priority between history writes and publish on commit.
+SQLite must finish the active write first, including any group metadata or
+participant transaction. Offline replay through ordinary message events still
+uses the current message path. The queue budget is automatic.

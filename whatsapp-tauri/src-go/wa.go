@@ -34,6 +34,7 @@ var (
 
 type WAManager struct {
 	client            *whatsmeow.Client
+	historyWrites     historyWritePriority
 	status            string // "unauthenticated" | "connecting" | "connected"
 	authError         string
 	qrCode            string // base64 PNG data URL of the current QR
@@ -112,15 +113,8 @@ func newWAManager(store *UserDataStore) (*WAManager, error) {
 
 	client := whatsmeow.NewClient(device, nil)
 	wa := &WAManager{client: client, status: "unauthenticated", store: store, avatarSlots: make(chan struct{}, 4)}
-	if device.ID != nil {
-		wa.status = "connected"
-		log.Println("[wa] Auto-connecting with stored session...")
-		go func() {
-			if err := client.Connect(); err != nil {
-				log.Printf("[wa] Auto-connect error: %v", err)
-			}
-		}()
-	}
+	syncTiming := os.Getenv("WATAURI_LOG_SYNC_TIMING") == "1"
+	history := newHistoryQueue(wa, syncTiming)
 	client.AddEventHandler(func(evt interface{}) {
 		eventCtx, finishEventTrace := traceStart(context.Background(), "whatsapp.event", map[string]any{"type": fmt.Sprintf("%T", evt)})
 		defer func() { finishEventTrace(nil) }()
@@ -152,26 +146,25 @@ func newWAManager(store *UserDataStore) (*WAManager, error) {
 			wa.qrCode = ""
 			wa.mu.Unlock()
 			log.Printf("[wa] Client version rejected by WhatsApp: %s", clientOutdatedError)
+		case *events.OfflineSyncPreview:
+			if syncTiming {
+				log.Printf("[wa] offline sync preview total=%d messages=%d receipts=%d", v.Total, v.Messages, v.Receipts)
+			}
+		case *events.OfflineSyncCompleted:
+			if syncTiming {
+				log.Printf("[wa] offline sync completed count=%d", v.Count)
+			}
 		case *events.Message:
+			var started time.Time
+			if syncTiming {
+				started = time.Now()
+			}
 			if wa.store == nil {
 				log.Println("[wa] Skipping message: store is nil")
 				break
 			}
 
-			chatJID := v.Info.Chat.String()
-			canonicalChatJID, err := wa.store.CanonicalDirectChatJID(chatJID)
-			if err != nil {
-				log.Printf("[wa] Failed to canonicalize chat %s: %v", chatJID, err)
-				break
-			}
-			placeholder := Chat{
-				ID: canonicalChatJID,
-			}
-			if err := wa.store.UpsertChat(placeholder); err != nil {
-				log.Printf("[wa] Failed to upsert placeholder chat %s: %v", canonicalChatJID, err)
-				break
-			}
-			wa.storeMessageEventContext(eventCtx, v, "live")
+			wa.handleCurrentMessage(eventCtx, v, syncTiming, started)
 		case *events.Receipt:
 			log.Printf("[wa] Event: receipt type=%s ids=%v chat=%s sender=%s", v.Type, v.MessageIDs, v.Chat, v.Sender)
 			if len(v.MessageIDs) > 0 && wa.store != nil {
@@ -205,200 +198,9 @@ func newWAManager(store *UserDataStore) (*WAManager, error) {
 				log.Printf("[wa] failed to persist joined group %s: %v", v.JID, err)
 			}
 		case *events.HistorySync:
-			if wa.store == nil {
-				log.Println("[wa] Skipping history sync: store is nil")
-				break
+			if wa.store != nil && v.Data != nil {
+				history.enqueue(v.Data)
 			}
-
-			data := v.Data
-			if data == nil {
-				log.Printf("[wa] history sync skipped: nil data")
-				break
-			}
-			wa.beginHistorySync(data)
-			syncCtx := wa.historySyncTraceContext(data.GetSyncType().String())
-			syncCtx, finishSyncTrace := traceStart(syncCtx, "history_sync.chunk", map[string]any{
-				"sync_type": data.GetSyncType().String(), "progress": data.GetProgress(),
-				"conversation_count": len(data.GetConversations()), "pushname_count": len(data.GetPushnames()),
-				"mapping_count": len(data.GetPhoneNumberToLidMappings()),
-			})
-			dumpStarted := time.Now()
-			dumpHistorySync(data)
-			traceEvent(syncCtx, "history_sync.dump", map[string]any{"duration_ns": time.Since(dumpStarted).Nanoseconds()})
-			pushnamesStored := 0
-			inlineContactsStored := 0
-			_, finishPushnames := traceStart(syncCtx, "history_sync.pushnames", map[string]any{"count": len(data.GetPushnames())})
-			for _, push := range data.GetPushnames() {
-				jid := push.GetID()
-				pushName := push.GetPushname()
-				if jid == "" {
-					continue
-				}
-				if err := wa.store.UpsertContact(User{
-					ID:       jid,
-					PushName: pushName,
-				}); err != nil {
-					log.Printf("[wa] failed to upsert history pushname %s: %v", jid, err)
-					continue
-				}
-				pushnamesStored++
-			}
-			finishPushnames(nil)
-
-			conversationsSeen := len(data.GetConversations())
-			conversationsStored := 0
-			conversationsSkipped := 0
-			messagesSeen := 0
-			messagesStored := 0
-			messagesSkipped := 0
-			jidMappingsStored := 0
-			jidMappingsSkipped := 0
-			_, finishMappings := traceStart(syncCtx, "history_sync.jid_mappings", map[string]any{"count": len(data.GetPhoneNumberToLidMappings())})
-			for _, mapping := range data.GetPhoneNumberToLidMappings() {
-				pn, err := types.ParseJID(mapping.GetPnJID())
-				if err != nil {
-					log.Printf("[wa] history sync invalid phone jid mapping pn=%q lid=%q: %v", mapping.GetPnJID(), mapping.GetLidJID(), err)
-					jidMappingsSkipped++
-					continue
-				}
-				if pn.Server == types.LegacyUserServer {
-					pn.Server = types.DefaultUserServer
-				}
-				lid, err := types.ParseJID(mapping.GetLidJID())
-				if err != nil {
-					log.Printf("[wa] history sync invalid lid mapping pn=%q lid=%q: %v", mapping.GetPnJID(), mapping.GetLidJID(), err)
-					jidMappingsSkipped++
-					continue
-				}
-				if lid.Server != types.HiddenUserServer || pn.Server != types.DefaultUserServer {
-					log.Printf("[wa] history sync skipped unexpected jid mapping pn=%s lid=%s", pn, lid)
-					jidMappingsSkipped++
-					continue
-				}
-
-				if err := wa.store.UpsertJIDMapping(lid.String(), pn.String()); err != nil {
-					log.Printf("[wa] failed to upsert history jid mapping %s -> %s: %v", lid, pn, err)
-					jidMappingsSkipped++
-					continue
-				}
-
-				jidMappingsStored++
-			}
-			finishMappings(nil)
-			_, finishConversations := traceStart(syncCtx, "history_sync.conversations", map[string]any{"count": len(data.GetConversations())})
-			for _, conv := range data.GetConversations() {
-				chatJID, err := types.ParseJID(conv.GetID())
-				if err != nil {
-					log.Printf("[wa] history sync invalid chat jid %q : %v", conv.GetID(), err)
-					conversationsSkipped++
-					continue
-				}
-				canonicalChatJID := chatJID.String()
-				if chatJID.Server != types.GroupServer {
-					canonicalChatJID, err = wa.store.CanonicalDirectChatJID(chatJID.String())
-					if err != nil {
-						log.Printf("[wa] failed to canonicalize history chat %s: %v", chatJID, err)
-						conversationsSkipped++
-						continue
-					}
-				}
-				name := conv.GetName()
-				if name == "" {
-					name = conv.GetDisplayName()
-				}
-				chat := Chat{
-					ID:             canonicalChatJID,
-					UnreadCount:    int(conv.GetUnreadCount()),
-					UnreadCountSet: true,
-					IsGroup:        chatJID.Server == "g.us",
-					IsArchived:     conv.GetArchived(),
-					IsArchivedSet:  conv.Archived != nil,
-				}
-				if chat.IsGroup && conv.IsParentGroup != nil {
-					chat.IsCommunity = conv.GetIsParentGroup()
-					chat.IsCommunitySet = true
-				}
-
-				if name != "" {
-					chat.Name = &name
-				}
-				if err := wa.store.UpsertChat(chat); err != nil {
-					log.Printf("[wa] failed to upsert history chat %s: %v", chatJID, err)
-					conversationsSkipped++
-					continue
-				}
-				if chat.IsGroup {
-					_, finishParticipants := traceStart(syncCtx, "history_sync.participants_and_metadata", nil)
-					wa.persistHistoryParticipants(conv)
-					if err := wa.store.UpsertGroupMetadata(canonicalChatJID, groupMetadataUpdateFromHistoryConversation(conv)); err != nil {
-						log.Printf("[wa] failed to upsert history group metadata %s: %v", canonicalChatJID, err)
-					}
-					finishParticipants(nil)
-				}
-				conversationsStored++
-
-				historyMessages := make([]Message, 0, len(conv.GetMessages()))
-				historyPushNames := make(map[string]string)
-				parseStarted := time.Now()
-				for _, historymsg := range conv.GetMessages() {
-					messagesSeen++
-					evt, err := client.ParseWebMessage(chatJID, historymsg.GetMessage())
-					if err != nil {
-						log.Printf("[wa] failed to parse history message in %s: %v ", chatJID, err)
-						messagesSkipped++
-						continue
-					}
-					if evt == nil {
-						log.Printf("[wa] skipped nil parsed history message in %s", chatJID)
-						messagesSkipped++
-						continue
-					}
-					message, ok := messageFromEvent(evt)
-					if !ok {
-						messagesSkipped++
-						continue
-					}
-					message.ChatJID = canonicalChatJID
-					historyMessages = append(historyMessages, message)
-					if evt.Info.PushName != "" && evt.Info.Sender.User != "" && evt.Info.Sender.Server != "" {
-						historyPushNames[evt.Info.Sender.String()] = evt.Info.PushName
-					}
-				}
-				traceEvent(syncCtx, "history_sync.parse_messages", map[string]any{"input_count": len(conv.GetMessages()), "parsed_count": len(historyMessages), "duration_ns": time.Since(parseStarted).Nanoseconds()})
-				insertCtx, finishInsert := traceStart(syncCtx, "history_sync.insert_messages", map[string]any{"count": len(historyMessages)})
-				if inserted, err := wa.store.InsertHistoryMessagesContext(insertCtx, historyMessages, historyPushNames); err != nil {
-					finishInsert(err)
-					log.Printf("[wa] failed to persist history messages for %s: %v", chatJID, err)
-					messagesSkipped += len(historyMessages)
-				} else {
-					finishInsert(nil)
-					messagesStored += inserted
-					messagesSkipped += len(historyMessages) - inserted
-				}
-			}
-			finishConversations(nil)
-			go wa.SyncContacts(syncCtx)
-			wa.finishHistorySyncChunk(data, historySyncStats{
-				conversationsSeen:    conversationsSeen,
-				conversationsStored:  conversationsStored,
-				conversationsSkipped: conversationsSkipped,
-				messagesSeen:         messagesSeen,
-				messagesStored:       messagesStored,
-				messagesSkipped:      messagesSkipped,
-				pushnamesStored:      pushnamesStored,
-				pushnamesSeen:        len(data.GetPushnames()),
-				jidMappingsStored:    jidMappingsStored,
-				jidMappingsSeen:      len(data.GetPhoneNumberToLidMappings()),
-				jidMappingsSkipped:   jidMappingsSkipped,
-			})
-			progress := int(data.GetProgress())
-			publishRealtime(RealtimeEvent{Type: "sync", Progress: &progress, SyncType: data.GetSyncType().String()})
-			if messagesStored > 0 {
-				publishRealtime(RealtimeEvent{Type: "resync"})
-			} else if conversationsStored > 0 || pushnamesStored > 0 || inlineContactsStored > 0 || jidMappingsStored > 0 {
-				publishRealtime(RealtimeEvent{Type: "chat"})
-			}
-			finishSyncTrace(nil)
 		case *events.PushName:
 			log.Printf("[wa] Event: pushName jid=%s old=%q new=%q", v.JID, v.OldPushName, v.NewPushName)
 			if wa.store != nil {
@@ -421,6 +223,16 @@ func newWAManager(store *UserDataStore) (*WAManager, error) {
 			log.Printf("[wa] Event: unhandled type=%T", evt)
 		}
 	})
+
+	if device.ID != nil {
+		wa.status = "connected"
+		log.Println("[wa] Auto-connecting with stored session...")
+		go func() {
+			if err := client.Connect(); err != nil {
+				log.Printf("[wa] Auto-connect error: %v", err)
+			}
+		}()
+	}
 
 	return wa, nil
 }
@@ -501,6 +313,27 @@ func (wa *WAManager) finishHistorySyncChunk(data *waHistorySync.HistorySync, chu
 		done.pushnamesStored, done.pushnamesSeen,
 		done.jidMappingsStored, done.jidMappingsSeen, done.jidMappingsSkipped,
 		time.Since(done.startedAt).Round(time.Millisecond))
+}
+
+func (wa *WAManager) handleCurrentMessage(ctx context.Context, v *events.Message, syncTiming bool, started time.Time) {
+	wa.historyWrites.lockCurrent()
+	defer wa.historyWrites.unlock()
+	chatJID := v.Info.Chat.String()
+	canonicalChatJID, err := wa.store.CanonicalDirectChatJID(chatJID)
+	if err != nil {
+		log.Printf("[wa] Failed to canonicalize chat %s: %v", chatJID, err)
+		return
+	}
+	placeholder := Chat{
+		ID: canonicalChatJID,
+	}
+	if err := wa.store.UpsertChat(placeholder); err != nil {
+		log.Printf("[wa] Failed to upsert placeholder chat %s: %v", canonicalChatJID, err)
+		return
+	}
+	if wa.storeMessageEventContext(ctx, v, "live") && syncTiming {
+		log.Printf("[wa] message sync timing timestamp=%s handler=%v", v.Info.Timestamp.UTC().Format(time.RFC3339), time.Since(started))
+	}
 }
 
 func dumpHistorySync(data *waHistorySync.HistorySync) {

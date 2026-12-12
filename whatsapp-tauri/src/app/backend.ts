@@ -27,6 +27,7 @@ export type BackendMessage = {
   status: "pending" | "received" | "sent" | "delivered" | "read";
   mediaType?: string;
   isFromMe?: boolean;
+  unread?: boolean;
   mentionedJids?: string[];
 };
 
@@ -35,6 +36,7 @@ export type MessagePage = {
   anchorMessageId?: string;
   nextCursor: string | null;
   latestCursor: string | null;
+  newerCursor?: string | null;
   hasMore: boolean;
 };
 

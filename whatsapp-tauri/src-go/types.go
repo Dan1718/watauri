@@ -16,6 +16,7 @@ type User struct {
 }
 
 type Message struct {
+	Unread        bool     `json:"unread"`
 	ID            string   `json:"id"`
 	ClientSendID  string   `json:"clientSendId,omitempty"`
 	ChatJID       string   `json:"chatJid"`

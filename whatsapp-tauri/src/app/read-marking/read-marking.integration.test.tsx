@@ -11,6 +11,7 @@ import { TabContext } from "../context/tab-provider";
 import { useCurrentChat } from "../hooks/use-current-chat";
 import { useViewportReadMarking, useViewportScrollerRef } from "../hooks/use-viewport-read-marking";
 import { markBackendChatRead } from "../backend";
+import { isUnreadInbound } from "./read-batches";
 
 let root: Root;
 let dom: Window;
@@ -24,6 +25,7 @@ let requests: { chatId: string; sendReceipt: boolean; messageIds?: string[] }[];
 let deferChats = false;
 let resolveChats: ((response: Response) => void) | undefined;
 let serverUnreadCount = 3;
+let groupWindow = false;
 let readResponses: ((response: Response) => void)[];
 const originalFetch = globalThis.fetch;
 const browserGlobals = ["window", "document", "HTMLElement", "MutationObserver", "ResizeObserver", "IS_REACT_ACT_ENVIRONMENT"] as const;
@@ -65,6 +67,7 @@ beforeEach(() => {
   deferChats = false;
   resolveChats = undefined;
   serverUnreadCount = 3;
+  groupWindow = false;
   requests = [];
   readResponses = [];
   Object.defineProperty(dom.document, "visibilityState", { get: () => visibility });
@@ -79,6 +82,20 @@ beforeEach(() => {
     if (url.endsWith("/read")) {
       requests.push({ chatId, ...JSON.parse(String(init?.body)) });
       return new Promise<Response>((resolve) => { readResponses.push(resolve); });
+    }
+    if (groupWindow) {
+      const params = new URL(url).searchParams;
+      const forward = params.get("after") === "forward";
+      return Response.json({
+        messages: (forward ? [4] : [1, 2, 3]).map((id) => ({
+          id: `${chatId}-${id}`, senderId: "sender", text: String(id),
+          timestamp: `2026-01-01T00:00:0${id}Z`, status: "received",
+          unread: id === 2 || id === 4, isFromMe: id === 3,
+        })),
+        anchorMessageId: forward ? undefined : `${chatId}-2`,
+        nextCursor: null, latestCursor: "revision", newerCursor: forward ? null : "forward",
+        hasMore: false,
+      });
     }
     return Response.json({
       messages: ["1", "2", "3"].map((id) => ({ id: `${chatId}-${id}`, senderId: "sender", text: id, timestamp: `2026-01-01T00:00:0${id}Z`, status: "received", isFromMe: id === "3" })),
@@ -129,6 +146,31 @@ test("opening never reads a chat; explicit reads honor privacy, deduplicate, and
   expect(current.messages[0].read).toBe(true);
   await mark("a", ["a-1", "a-2"]);
   expect(requests).toHaveLength(1);
+});
+
+test("a partial unread window excludes old history and blocks whole-chat reads", async () => {
+  groupWindow = true;
+  await render();
+  await open("a");
+
+  expect(current.hasNewerMessages).toBe(true);
+  expect(current.unreadAnchorMessageId).toBe("a-2");
+  await mark("a", ["a-1", "a-3"]);
+  await act(async () => current.markEntireChatRead("a"));
+  expect(requests).toHaveLength(0);
+
+  await act(async () => current.loadNewerMessages!());
+  expect(current.hasNewerMessages).toBe(false);
+  expect(current.messages.map(({ id }) => id)).toEqual(["a-1", "a-2", "a-3", "a-4"]);
+  await mark("a", ["a-4"]);
+  expect(requests[0].messageIds).toEqual(["a-4"]);
+  await respond(0, 2);
+  expect(current.messages.find(isUnreadInbound)?.id).toBe("a-2");
+
+  await act(async () => current.markEntireChatRead("a"));
+  expect(requests).toHaveLength(2);
+  expect(requests[1].messageIds).toBeUndefined();
+  await respond(1, 0);
 });
 
 test("a late read response only changes its own chat and cache after switching chats", async () => {

@@ -1,3 +1,4 @@
+import { isUnreadInbound } from "../../read-marking/read-batches";
 import { Message } from "@/app/context/chats-provider";
 import { formatTime } from "@/app/utils";
 import MessageStatusIcon from "../message-status-icon";
@@ -88,7 +89,7 @@ export default function ChatMessage({
   const textParts = splitMessageContent(message.message, mentionTargets, resolveLegacyMention);
   const bubble = (
     <div
-      data-unread-message-id={!message.isSentFromUser && !message.read ? message.id : undefined}
+      data-unread-message-id={isUnreadInbound(message) ? message.id : undefined}
       className={`min-w-0 rounded-lg px-2 py-1.5 ${
         message.isSentFromUser ? "bg-[#144D37]" : "bg-[#242626]"
       }`}

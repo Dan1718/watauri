@@ -168,18 +168,27 @@ func newWAManager(store *UserDataStore) (*WAManager, error) {
 		case *events.Receipt:
 			log.Printf("[wa] Event: receipt type=%s ids=%v chat=%s sender=%s", v.Type, v.MessageIDs, v.Chat, v.Sender)
 			if len(v.MessageIDs) > 0 && wa.store != nil {
-				newStatus := "delivered"
-				if v.Type == "read" || v.Type == "read-self" {
-					newStatus = "read"
+				chatJID := v.Chat.String()
+				if canonical, err := wa.store.CanonicalDirectChatJID(chatJID); err == nil {
+					chatJID = canonical
 				}
-				if err := wa.store.UpdateMessageStatusContext(eventCtx, v.MessageIDs, newStatus); err != nil {
+				var err error
+				if v.Type == "read-self" {
+					_, err = wa.store.markChatRead(chatJID, v.MessageIDs, false, true)
+				} else {
+					newStatus := "delivered"
+					if v.Type == "read" {
+						newStatus = "read"
+					}
+					err = wa.store.UpdateMessageStatusContext(eventCtx, v.MessageIDs, newStatus)
+				}
+				if err != nil {
 					log.Printf("[wa] Failed to update receipt status for %v: %v", v.MessageIDs, err)
 				} else {
-					chatJID := v.Chat.String()
-					if canonical, err := wa.store.CanonicalDirectChatJID(chatJID); err == nil {
-						chatJID = canonical
-					}
 					publishRealtime(RealtimeEvent{Type: "receipt", ChatID: chatJID, MessageIDs: v.MessageIDs})
+					if v.Type == "read-self" {
+						publishRealtime(RealtimeEvent{Type: "chat", ChatID: chatJID})
+					}
 				}
 			}
 		case *events.Presence:
@@ -1120,11 +1129,11 @@ func (wa *WAManager) MarkRead(ctx context.Context, chatID string, sendReceipt bo
 			}
 		}
 	}
-	unreadCount, err := store.MarkChatRead(chatJID.String(), filteredIDs)
+	unreadCount, err := store.markChatRead(chatJID.String(), filteredIDs, len(messageIDs) == 0, false)
 	if err != nil {
 		return 0, fmt.Errorf("%w: %v", errPersistMessage, err)
 	}
-	if len(filteredIDs) > 0 {
+	if len(filteredIDs) > 0 || len(messageIDs) == 0 {
 		publishRealtime(RealtimeEvent{Type: "receipt", ChatID: chatJID.String(), MessageIDs: filteredIDs})
 		publishRealtime(RealtimeEvent{Type: "chat", ChatID: chatJID.String()})
 	}

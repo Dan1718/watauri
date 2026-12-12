@@ -271,7 +271,7 @@ Unknown chat IDs currently return an empty message page (`200`), not `404`.
 - `limit` — bounded page size.
 - `before` — cursor for older messages.
 - `after` — revision cursor for polling deltas, or a time cursor for newer messages.
-- `anchor=oldestUnread` — returns a window around the inbound message at the unread boundary and includes its ID in `anchorMessageId`. The boundary is determined by the chat's `unreadCount`: for a count of `N`, it is the Nth newest inbound message, regardless of individual message statuses. Outgoing messages do not contribute to the count.
+- `anchor=oldestUnread` — returns a window around the oldest stored unread inbound message and includes its ID in `anchorMessageId`. Follow `newerCursor` while `hasNewer` is true to reach the latest message. `latestCursor` tracks revision deltas independently.
 
 **Behavior**:
 - Returns `[]` in `messages` for unknown or empty chats.
@@ -279,7 +279,7 @@ Unknown chat IDs currently return an empty message page (`200`), not `404`.
 - Message responses include `mentionedJids`, an ordered array of the JIDs listed in the message payload's `ContextInfo`. Messages without mention metadata return an empty array. Live messages and parsed history-sync messages use the same extraction and persistence path.
 - Parsed history messages are inserted per conversation in one SQLite transaction. Duplicate IDs remain ignored, each inserted message receives a distinct revision, FTS triggers still index each inserted message, and the conversation's last-message summary is updated once for the newest imported message.
 - Mention JIDs are retained as supplied by WhatsApp, including LIDs. Existing LID/phone-JID mappings remain available in group-participant identity data so callers can match aliases to saved contacts or use the full phone JID as a fallback identifier.
-- For a zero unread count, returns the latest page. If the unread count exceeds the number of stored inbound messages, anchors at the oldest available inbound message.
+- The `unread` field identifies eligible inbound rows. The badge can also include history messages that have yet to arrive. If there is no stored unread row, the anchor request returns the latest page without an anchor. On migration, the stored count seeds the newest inbound range, and recorded reads inside that range are deducted without adding older rows.
 
 **Status**: Implemented (`GET`; SQLite, pagination, oldest-unread anchor)
 
@@ -352,16 +352,16 @@ Sends a typing/presence indicator.
 
 ### `POST /api/chats/:id/read`
 
-Marks all messages in a chat as read.
+Marks selected unread inbound messages or clears the unread state for a whole chat.
 
 **Response `200`**
 
 **Request**: Optional JSON body with `sendReceipt` and `messageIds`.
 
 **Behavior**:
-- Called when user opens a chat.
-- Calls `wa.client.MarkRead()` when `sendReceipt` is enabled.
-- Marks selected unread inbound messages read and updates local `unreadCount`.
+- The focused chat sends explicit IDs for eligible messages that enter its viewport. The desktop client requests a whole-chat read only after reaching the end of the loaded timeline and confirming there are no newer pages.
+- Calls `wa.client.MarkRead()` for eligible stored messages when `sendReceipt` is enabled.
+- Updates unread membership and the local badge in one transaction. A whole-chat request also clears the remaining count for missing history, while preserving new unread rows that arrived during receipt dispatch. Linked-device `read-self` receipts use the same membership and counter update.
 
 **Status**: Implemented (`POST`; optional `sendReceipt` and `messageIds` body)
 

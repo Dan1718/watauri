@@ -2,6 +2,8 @@ package main
 
 import (
 	"log"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -203,7 +205,7 @@ func (wa *WAManager) processHistoryChunk(data *waHistorySync.HistorySync, syncTi
 		chat := Chat{
 			ID:             canonicalChatJID,
 			UnreadCount:    int(conv.GetUnreadCount()),
-			UnreadCountSet: true,
+			UnreadCountSet: conv.UnreadCount != nil,
 			IsGroup:        chatJID.Server == "g.us",
 			IsArchived:     conv.GetArchived(),
 			IsArchivedSet:  conv.Archived != nil,
@@ -235,12 +237,25 @@ func (wa *WAManager) processHistoryChunk(data *waHistorySync.HistorySync, syncTi
 		}
 		conversationsStored++
 
-		for start := 0; start < len(conv.GetMessages()); start += historyBatchMessages {
-			end := min(start+historyBatchMessages, len(conv.GetMessages()))
+		// Fill unread snapshot slots with the newest imported inbound rows first,
+		// even when WhatsApp sends the conversation in a different order.
+		history := slices.Clone(conv.GetMessages())
+		slices.SortFunc(history, func(a, b *waHistorySync.HistorySyncMsg) int {
+			left, right := a.GetMessage(), b.GetMessage()
+			if left.GetMessageTimestamp() != right.GetMessageTimestamp() {
+				if left.GetMessageTimestamp() > right.GetMessageTimestamp() {
+					return -1
+				}
+				return 1
+			}
+			return strings.Compare(right.GetKey().GetID(), left.GetKey().GetID())
+		})
+		for start := 0; start < len(history); start += historyBatchMessages {
+			end := min(start+historyBatchMessages, len(history))
 			phaseStarted := time.Now()
 			historyMessages := make([]Message, 0, end-start)
 			historyPushNames := make(map[string]string)
-			for _, historymsg := range conv.GetMessages()[start:end] {
+			for _, historymsg := range history[start:end] {
 				messagesSeen++
 				evt, err := wa.client.ParseWebMessage(chatJID, historymsg.GetMessage())
 				if err != nil {
@@ -297,7 +312,7 @@ func (wa *WAManager) processHistoryChunk(data *waHistorySync.HistorySync, syncTi
 		data.GetSyncType(), data.GetChunkOrder(), data.GetProgress(), conversationsSeen, conversationsStored, conversationsSkipped, messagesSeen, messagesStored, messagesSkipped)
 	progress := int(data.GetProgress())
 	publishRealtime(RealtimeEvent{Type: "sync", Progress: &progress, SyncType: data.GetSyncType().String()})
-	if messagesStored > 0 {
+	if messagesStored > 0 || conversationsStored > 0 {
 		publishRealtime(RealtimeEvent{Type: "resync"})
 	} else if conversationsStored > 0 || pushnamesStored > 0 || inlineContactsStored > 0 || jidMappingsStored > 0 {
 		publishRealtime(RealtimeEvent{Type: "chat"})

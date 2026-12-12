@@ -32,6 +32,7 @@ export type Message = {
   timestamp: number | string;
   isSentFromUser: boolean;
   read?: boolean;
+  unread?: boolean;
   sent?: boolean;
   delivered?: boolean;
   pending?: boolean;
@@ -93,6 +94,7 @@ function toMessage(message: BackendMessage, fallbackContactId: string): Message 
     sent: message.status !== "pending",
     delivered: message.status === "delivered" || message.status === "read",
     read: message.status === "read",
+    unread: message.unread,
     pending: message.status === "pending",
     mediaType: message.mediaType,
     mentionedJids: message.mentionedJids ?? [],

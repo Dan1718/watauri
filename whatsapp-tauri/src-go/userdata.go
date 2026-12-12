@@ -200,6 +200,9 @@ func (s *UserDataStore) migrate() error {
 			return err
 		}
 	}
+	if err := addColumnIfMissing(tx, "chats", "unread_count", "INTEGER DEFAULT 0"); err != nil {
+		return err
+	}
 	if err := addColumnIfMissing(tx, "chats", "last_message_timestamp_epoch", "INTEGER"); err != nil {
 		return err
 	}
@@ -214,6 +217,7 @@ func (s *UserDataStore) migrate() error {
 		{"is_pinned", "INTEGER NOT NULL DEFAULT 0"},
 		{"is_muted", "INTEGER NOT NULL DEFAULT 0"},
 		{"mute_until", "TEXT"},
+		{"read_through_end", "INTEGER NOT NULL DEFAULT 0"},
 	} {
 		if err := addColumnIfMissing(tx, "chats", column.name, column.definition); err != nil {
 			return err
@@ -247,12 +251,42 @@ func (s *UserDataStore) migrate() error {
 	if err := backfillEpochs(tx); err != nil {
 		return err
 	}
+	if err := addColumnIfMissing(tx, "messages", "unread", "INTEGER"); err != nil {
+		return err
+	}
+	// NULL identifies legacy rows. Keep recorded reads and any count for
+	// messages that have yet to arrive, without reviving older history.
+	if _, err := tx.Exec(`WITH ranked AS (
+		SELECT m.id, m.chat_jid, m.status, c.unread_count,
+		       ROW_NUMBER() OVER (PARTITION BY m.chat_jid ORDER BY m.timestamp_epoch DESC, m.id DESC) AS position
+		FROM messages m JOIN chats c ON c.jid = m.chat_jid
+		WHERE m.unread IS NULL AND m.is_from_me = 0 AND c.unread_count > 0
+	), already_read AS (
+		SELECT chat_jid, COUNT(*) AS count FROM ranked
+		WHERE position <= unread_count AND status = 'read' GROUP BY chat_jid
+	)
+	UPDATE chats SET unread_count = unread_count - already_read.count
+	FROM already_read WHERE chats.jid = already_read.chat_jid`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`WITH ranked AS (
+		SELECT m.id, m.status,
+		       ROW_NUMBER() OVER (PARTITION BY m.chat_jid ORDER BY m.timestamp_epoch DESC, m.id DESC) AS position,
+		       c.unread_count
+		FROM messages m JOIN chats c ON c.jid = m.chat_jid
+		WHERE m.unread IS NULL AND m.is_from_me = 0 AND c.unread_count > 0 AND m.status != 'read'
+	)
+	UPDATE messages SET unread = id IN (SELECT id FROM ranked WHERE position <= unread_count)
+	WHERE unread IS NULL`); err != nil {
+		return err
+	}
 	for _, q := range []string{
 		`UPDATE messages SET revision = rowid WHERE revision IS NULL OR revision = 0`,
 		`CREATE TABLE IF NOT EXISTS message_revision (singleton INTEGER PRIMARY KEY CHECK (singleton = 1), revision INTEGER NOT NULL)`,
 		`INSERT INTO message_revision (singleton, revision) SELECT 1, COALESCE(MAX(revision), 0) FROM messages WHERE true ON CONFLICT(singleton) DO UPDATE SET revision = MAX(message_revision.revision, excluded.revision)`,
 		`DROP INDEX IF EXISTS messages_chat_newest_idx`,
 		`CREATE INDEX IF NOT EXISTS messages_chat_newest_idx ON messages(chat_jid, timestamp_epoch DESC, id DESC)`,
+		`CREATE INDEX IF NOT EXISTS messages_unread_idx ON messages(chat_jid, timestamp_epoch, id) WHERE unread = 1`,
 		`CREATE INDEX IF NOT EXISTS messages_chat_revision_idx ON messages(chat_jid, revision)`,
 		`CREATE INDEX IF NOT EXISTS chat_participants_user_idx ON chat_participants(user_jid)`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS jid_mappings_phone_jid_idx ON jid_mappings(phone_jid)`,
@@ -372,7 +406,24 @@ func (s *UserDataStore) upsertChat(chat Chat, fromHistory bool) error {
 		}
 		lastMessageEpoch = &epoch
 	}
-	_, err := s.db.Exec(
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	applyCount := chat.UnreadCountSet
+	if applyCount && fromHistory {
+		var hasRead bool
+		err := tx.QueryRow(`SELECT EXISTS (
+			SELECT 1 FROM messages WHERE chat_jid = ? AND is_from_me = 0 AND status = 'read'
+			UNION ALL SELECT 1 FROM chats WHERE jid = ? AND read_through_end = 1
+		)`, chat.ID, chat.ID).Scan(&hasRead)
+		if err != nil {
+			return err
+		}
+		applyCount = !hasRead
+	}
+	_, err = tx.Exec(
 		`INSERT INTO chats (jid, name, last_message_id, last_message_text, last_message_timestamp, last_message_timestamp_epoch, last_message_sender, unread_count, is_group, is_archived, is_starred, is_community, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(jid) DO UPDATE SET
@@ -382,9 +433,7 @@ func (s *UserDataStore) upsertChat(chat Chat, fromHistory bool) error {
 			last_message_timestamp=COALESCE(NULLIF(EXCLUDED.last_message_timestamp, ''), last_message_timestamp),
 			last_message_timestamp_epoch=COALESCE(EXCLUDED.last_message_timestamp_epoch, last_message_timestamp_epoch),
 			last_message_sender=COALESCE(NULLIF(EXCLUDED.last_message_sender, ''), last_message_sender),
-			unread_count=CASE WHEN ? AND NOT (? AND EXISTS (
-				SELECT 1 FROM messages WHERE chat_jid = chats.jid AND is_from_me = 0 AND status = 'read'
-			)) THEN EXCLUDED.unread_count ELSE chats.unread_count END,
+			unread_count=CASE WHEN ? THEN EXCLUDED.unread_count ELSE chats.unread_count END,
 			is_group=CASE WHEN EXCLUDED.is_group = 1 THEN 1 ELSE chats.is_group END,
 			is_archived=CASE WHEN ? THEN EXCLUDED.is_archived ELSE chats.is_archived END,
 			is_starred=CASE WHEN ? THEN EXCLUDED.is_starred ELSE chats.is_starred END,
@@ -394,12 +443,35 @@ func (s *UserDataStore) upsertChat(chat Chat, fromHistory bool) error {
 		chat.LastMessageID, chat.LastMessageText, chat.LastMessageTimestamp, lastMessageEpoch, chat.LastMessageSender,
 		chat.UnreadCount, boolToInt(chat.IsGroup),
 		boolToInt(chat.IsArchived), boolToInt(chat.IsStarred), boolToInt(chat.IsCommunity),
-		now, chat.UnreadCountSet, fromHistory, chat.IsArchivedSet, chat.IsStarredSet, chat.IsCommunitySet,
+		now, applyCount, chat.IsArchivedSet, chat.IsStarredSet, chat.IsCommunitySet,
 	)
 	if err != nil {
 		log.Printf("[store] UpsertChat(%s) error: %v (%v)", chat.ID, err, time.Since(start))
+		return err
 	}
-	return err
+	if applyCount {
+		// The snapshot counts newest inbound rows, including rows already read
+		// locally. Exclude those rows without moving the boundary backwards.
+		if _, err := tx.Exec(`WITH recent AS MATERIALIZED (
+			SELECT id, status FROM messages WHERE chat_jid = ? AND is_from_me = 0
+			ORDER BY timestamp_epoch DESC, id DESC LIMIT ?
+		)
+		UPDATE messages SET unread = (id IN (SELECT id FROM recent WHERE status != 'read'))
+		WHERE chat_jid = ? AND is_from_me = 0
+		  AND unread != (id IN (SELECT id FROM recent WHERE status != 'read'))`,
+			chat.ID, max(chat.UnreadCount, 0), chat.ID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE chats SET unread_count = MAX(unread_count - (
+			SELECT COUNT(*) FROM (
+				SELECT status FROM messages WHERE chat_jid = ? AND is_from_me = 0
+				ORDER BY timestamp_epoch DESC, id DESC LIMIT ?
+			) WHERE status = 'read'
+		), 0) WHERE jid = ?`, chat.ID, max(chat.UnreadCount, 0), chat.ID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *UserDataStore) UpsertGroupMetadata(chatJID string, patch GroupMetadataPatch) error {
@@ -990,8 +1062,8 @@ func (s *UserDataStore) insertMessageContext(ctx context.Context, msg Message, i
 		return false, err
 	}
 	result, err := tx.ExecContext(ctx,
-		`INSERT OR IGNORE INTO messages (id, chat_jid, sender_jid, text, timestamp, timestamp_epoch, status, media_type, is_from_me, mentioned_jids, revision) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
-		msg.ID, msg.ChatJID, msg.SenderID, msg.Text, msg.Timestamp, epoch, msg.Status, msg.MediaType, boolToInt(msg.IsFromMe), string(mentionedJIDs),
+		`INSERT OR IGNORE INTO messages (id, chat_jid, sender_jid, text, timestamp, timestamp_epoch, status, media_type, is_from_me, mentioned_jids, revision, unread) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+		msg.ID, msg.ChatJID, msg.SenderID, msg.Text, msg.Timestamp, epoch, msg.Status, msg.MediaType, boolToInt(msg.IsFromMe), string(mentionedJIDs), boolToInt(incrementUnread && !msg.IsFromMe && msg.Status != "read"),
 	)
 	if err != nil {
 		tx.Rollback()
@@ -1015,7 +1087,7 @@ func (s *UserDataStore) insertMessageContext(ctx context.Context, msg Message, i
 			return false, err
 		}
 		unreadIncrement := 0
-		if incrementUnread && !msg.IsFromMe {
+		if incrementUnread && !msg.IsFromMe && msg.Status != "read" {
 			unreadIncrement = 1
 		}
 		_, err = tx.ExecContext(ctx, `
@@ -1155,7 +1227,7 @@ func (s *UserDataStore) InsertHistoryMessagesContext(ctx context.Context, messag
 		return 0, err
 	}
 	firstRevision := lastRevision - int64(len(prepared)) + 1
-	insertStmt, err := tx.PrepareContext(ctx, `INSERT OR IGNORE INTO messages (id, chat_jid, sender_jid, text, timestamp, timestamp_epoch, status, media_type, is_from_me, mentioned_jids, revision) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+	insertStmt, err := tx.PrepareContext(ctx, `INSERT OR IGNORE INTO messages (id, chat_jid, sender_jid, text, timestamp, timestamp_epoch, status, media_type, is_from_me, mentioned_jids, revision, unread) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`)
 	if err != nil {
 		return 0, err
 	}
@@ -1189,6 +1261,32 @@ func (s *UserDataStore) InsertHistoryMessagesContext(ctx context.Context, messag
 			latest = item
 		}
 	}
+	if inserted > 0 && !readCutoff.Valid {
+		// An older cached page may have occupied the snapshot slots before
+		// newer history arrived. Rank the combined timeline until a local read.
+		if _, err := tx.ExecContext(ctx, `WITH recent AS MATERIALIZED (
+			SELECT id FROM messages WHERE chat_jid = ? AND is_from_me = 0
+			ORDER BY timestamp_epoch DESC, id DESC
+			LIMIT (SELECT unread_count FROM chats WHERE jid = ?)
+		)
+		UPDATE messages SET unread = (id IN recent AND status != 'read')
+		WHERE id IN (SELECT id FROM messages WHERE chat_jid = ? AND unread = 1 UNION SELECT id FROM recent)
+		  AND unread != (id IN recent AND status != 'read')`, chatJID, chatJID, chatJID); err != nil {
+			return 0, err
+		}
+	} else if inserted > 0 {
+		// Only newly imported rows can fill outstanding snapshot slots.
+		if _, err := tx.ExecContext(ctx, `UPDATE messages SET unread = 1 WHERE id IN (
+			SELECT id FROM messages WHERE chat_jid = ? AND revision >= ?
+			  AND is_from_me = 0 AND status != 'read'
+			ORDER BY timestamp_epoch DESC, id DESC LIMIT (
+				SELECT MAX(unread_count - (SELECT COUNT(*) FROM messages WHERE chat_jid = ? AND unread = 1), 0)
+				FROM chats WHERE jid = ?
+			)
+		)`, chatJID, firstRevision, chatJID, chatJID); err != nil {
+			return 0, err
+		}
+	}
 	if latest != nil {
 		message := latest.message
 		_, err := tx.ExecContext(ctx, `UPDATE chats SET
@@ -1220,14 +1318,14 @@ func (s *UserDataStore) GetUnreadInboundMessages(chatJID string, messageIDs []st
 	var rows *sql.Rows
 	var err error
 	if len(messageIDs) == 0 {
-		rows, err = s.db.Query(`SELECT id, sender_jid, timestamp FROM messages WHERE chat_jid = ? AND is_from_me = 0 AND status != 'read' ORDER BY timestamp_epoch ASC, id ASC`, chatJID)
+		rows, err = s.db.Query(`SELECT id, sender_jid, timestamp FROM messages WHERE chat_jid = ? AND unread = 1 ORDER BY timestamp_epoch ASC, id ASC`, chatJID)
 	} else {
 		placeholders := strings.TrimRight(strings.Repeat("?,", len(messageIDs)), ",")
 		args := []any{chatJID}
 		for _, id := range messageIDs {
 			args = append(args, id)
 		}
-		rows, err = s.db.Query(`SELECT id, sender_jid, timestamp FROM messages WHERE chat_jid = ? AND id IN (`+placeholders+`) AND is_from_me = 0 AND status != 'read' ORDER BY timestamp_epoch ASC, id ASC`, args...)
+		rows, err = s.db.Query(`SELECT id, sender_jid, timestamp FROM messages WHERE chat_jid = ? AND id IN (`+placeholders+`) AND unread = 1 ORDER BY timestamp_epoch ASC, id ASC`, args...)
 	}
 	if err != nil {
 		log.Printf("[store] GetUnreadInboundMessages(%s) query error: %v (%v)", chatJID, err, time.Since(start))
@@ -1255,11 +1353,15 @@ func (s *UserDataStore) GetUnreadInboundMessages(chatJID string, messageIDs []st
 }
 
 func (s *UserDataStore) MarkChatRead(chatJID string, messageIDs []string) (int, error) {
+	return s.markChatRead(chatJID, messageIDs, false, false)
+}
+
+func (s *UserDataStore) markChatRead(chatJID string, messageIDs []string, wholeChat, fromSelfReceipt bool) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	start := time.Now()
-	if len(messageIDs) == 0 {
+	if len(messageIDs) == 0 && !wholeChat {
 		var unreadCount int
 		err := s.db.QueryRow(`SELECT unread_count FROM chats WHERE jid = ?`, chatJID).Scan(&unreadCount)
 		return unreadCount, err
@@ -1270,7 +1372,7 @@ func (s *UserDataStore) MarkChatRead(chatJID string, messageIDs []string) (int, 
 		log.Printf("[store] MarkChatRead begin tx error : %v (%v) ", err, time.Since(start))
 		return 0, err
 	}
-	stmt, err := tx.Prepare(`UPDATE messages SET status = 'read', revision = ? WHERE chat_jid = ? AND id = ? AND is_from_me = 0 AND status != 'read'`)
+	stmt, err := tx.Prepare(`UPDATE messages SET status = 'read', unread = 0, revision = ? WHERE chat_jid = ? AND id = ? AND unread = 1`)
 	if err != nil {
 		tx.Rollback()
 		log.Printf("[store] MarkChatRead(%s) preparer errorr: %v (%v)", chatJID, err, time.Since(start))
@@ -1298,14 +1400,26 @@ func (s *UserDataStore) MarkChatRead(chatJID string, messageIDs []string) (int, 
 			log.Printf("[store] MarkChatRead(%s) rows affected for message %s error : %v (%v) ", chatJID, id, err, time.Since(start))
 			return 0, err
 		}
+		if fromSelfReceipt && rowsAffected == 0 {
+			// Record explicit reads of inbound history without charging the badge.
+			if _, err := tx.Exec(`UPDATE messages SET status = 'read', revision = ?
+				WHERE chat_jid = ? AND id = ? AND is_from_me = 0 AND status != 'read'`,
+				revision, chatJID, id); err != nil {
+				tx.Rollback()
+				return 0, err
+			}
+		}
 		updatedCount += rowsAffected
 	}
 	var unreadCount int
 	if _, err := tx.Exec(`
 		UPDATE chats
-		SET unread_count = MAX(unread_count - ?, 0),
+		SET unread_count = CASE WHEN ? THEN (
+			SELECT COUNT(*) FROM messages WHERE chat_jid = ? AND unread = 1
+		) ELSE MAX(unread_count - ?, 0) END,
+		read_through_end = MAX(read_through_end, ?),
 		updated_at = ?
-		WHERE jid = ?`, updatedCount, time.Now().Format(time.RFC3339), chatJID); err != nil {
+		WHERE jid = ?`, wholeChat, chatJID, updatedCount, wholeChat, time.Now().Format(time.RFC3339), chatJID); err != nil {
 		tx.Rollback()
 		log.Printf("[store] MarkChatRead(%s) update chat error : %v (%v) ", chatJID, err, time.Since(start))
 		return 0, err
@@ -1345,7 +1459,7 @@ func (s *UserDataStore) GetMessagesContext(ctx context.Context, chatJID string, 
 	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(revision), 0) FROM messages WHERE chat_jid = ?`, chatJID).Scan(&latestRevision); err != nil {
 		return nil, false, 0, err
 	}
-	query := `SELECT id, sender_jid, text, timestamp, status, media_type, is_from_me, mentioned_jids, revision FROM messages WHERE chat_jid = ?`
+	query := `SELECT id, sender_jid, text, timestamp, status, media_type, is_from_me, mentioned_jids, revision, unread FROM messages WHERE chat_jid = ?`
 	args := []any{chatJID}
 	orderBy := ` ORDER BY timestamp_epoch DESC, id DESC`
 	reverse := true
@@ -1382,7 +1496,7 @@ func (s *UserDataStore) GetMessagesContext(ctx context.Context, chatJID string, 
 		var mediaType, mentionedJIDs sql.NullString
 		var isFromMe int
 
-		if err := rows.Scan(&m.ID, &m.SenderID, &m.Text, &m.Timestamp, &m.Status, &mediaType, &isFromMe, &mentionedJIDs, &m.Revision); err != nil {
+		if err := rows.Scan(&m.ID, &m.SenderID, &m.Text, &m.Timestamp, &m.Status, &mediaType, &isFromMe, &mentionedJIDs, &m.Revision, &m.Unread); err != nil {
 			log.Printf("[store] GetMessages(%s) row scan error: %v (%v)", chatJID, err, time.Since(start))
 			return nil, false, 0, err
 		}
@@ -1429,7 +1543,7 @@ func (s *UserDataStore) UpdateMessageStatusContext(ctx context.Context, messageI
 		log.Printf("[store] UpdateMessageStatus begin tx error: %v (%v)", err, time.Since(start))
 		return err
 	}
-	stmt, err := tx.PrepareContext(ctx, `UPDATE messages SET status = ?, revision = ? WHERE id = ? AND status != ?`)
+	stmt, err := tx.PrepareContext(ctx, `UPDATE messages SET status = ?, revision = ? WHERE id = ? AND is_from_me = 1 AND status != ?`)
 	if err != nil {
 		log.Printf("[store] UpdateMessageStatus prepare error: %v (%v)", err, time.Since(start))
 		tx.Rollback()
@@ -1737,21 +1851,9 @@ func (s *UserDataStore) GetMessagesAnchoredAtOldestUnreadContext(ctx context.Con
 	var anchorID string
 	var anchorEpoch int64
 	err = s.db.QueryRowContext(ctx, `
-		SELECT id, timestamp_epoch
-		FROM messages
-		WHERE chat_jid = ? AND is_from_me = 0
-		ORDER BY timestamp_epoch DESC, id DESC
-		LIMIT 1 OFFSET ?`, chatJID, unreadCount-1).Scan(&anchorID, &anchorEpoch)
-	if errors.Is(err, sql.ErrNoRows) {
-		// A stale count can exceed the number of stored inbound messages. Anchor
-		// at the oldest available inbound message rather than the latest page.
-		err = s.db.QueryRowContext(ctx, `
-			SELECT id, timestamp_epoch
-			FROM messages
-			WHERE chat_jid = ? AND is_from_me = 0
-			ORDER BY timestamp_epoch ASC, id ASC
-			LIMIT 1`, chatJID).Scan(&anchorID, &anchorEpoch)
-	}
+		SELECT id, timestamp_epoch FROM messages
+		WHERE chat_jid = ? AND unread = 1
+		ORDER BY timestamp_epoch ASC, id ASC LIMIT 1`, chatJID).Scan(&anchorID, &anchorEpoch)
 	if errors.Is(err, sql.ErrNoRows) {
 		s.mu.RUnlock()
 		messages, hasMore, latestRevision, err := s.GetMessagesContext(ctx, chatJID, limit, nil, nil)
@@ -1792,7 +1894,7 @@ func (s *UserDataStore) getMessagesBeforeAnchorContext(ctx context.Context, chat
 		return []Message{}, false, nil
 	}
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, sender_jid, text, timestamp, status, media_type, is_from_me, mentioned_jids, revision
+		SELECT id, sender_jid, text, timestamp, status, media_type, is_from_me, mentioned_jids, revision, unread
 		FROM messages
 		WHERE chat_jid = ?
 		  AND (timestamp_epoch < ? OR (timestamp_epoch = ? AND id < ?))
@@ -1821,7 +1923,7 @@ func (s *UserDataStore) getMessagesFromAnchorContext(ctx context.Context, chatJI
 	}
 
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, sender_jid, text, timestamp, status, media_type, is_from_me, mentioned_jids, revision
+		SELECT id, sender_jid, text, timestamp, status, media_type, is_from_me, mentioned_jids, revision, unread
 		FROM messages
 		WHERE chat_jid = ?
 		  AND (timestamp_epoch > ? OR (timestamp_epoch = ? AND id >= ?))
@@ -1861,6 +1963,7 @@ func scanMessageRows(rows *sql.Rows, chatJID string) ([]Message, error) {
 			&isFromMe,
 			&mentionedJIDs,
 			&message.Revision,
+			&message.Unread,
 		); err != nil {
 			return nil, err
 		}

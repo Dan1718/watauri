@@ -1,4 +1,4 @@
-import { createContext, PropsWithChildren, useState } from "react";
+import { createContext, PropsWithChildren, useCallback, useState } from "react";
 
 const TOP_TABS = ["chats", "status", "channels", "communities"];
 
@@ -10,9 +10,9 @@ export const TabContext = createContext<
 export default function TabProvider({ children }: PropsWithChildren) {
   const [selectedTab, setSelectedTab] = useState<string>("chats");
 
-  const selectTab = (tab: string) => {
+  const selectTab = useCallback((tab: string) => {
     setSelectedTab(tab);
-  };
+  }, []);
 
   return (
     <TabContext.Provider value={{ selectedTab, selectTab, topTabs: TOP_TABS }}>

@@ -673,3 +673,47 @@ func assertUnreadCount(t *testing.T, chatID string, want int) {
 	}
 	t.Fatalf("chat %s not found", chatID)
 }
+
+func TestDesktopNotificationUsesExactMessageAndRespectsMute(t *testing.T) {
+	newTestStore(t)
+	insertTestMessages(t,
+		Message{ID: "incoming", Text: "the matching message", Timestamp: "2026-07-21T10:01:00Z", Status: "received"},
+		Message{ID: "outgoing", Text: "my reply", Timestamp: "2026-07-21T10:02:00Z", Status: "sent", IsFromMe: true},
+	)
+	getNotification := func(id string, wantStatus int) *httptest.ResponseRecorder {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		handleMessages(rec, httptest.NewRequest(http.MethodGet, "/api/chats/c1/notification?messageId="+id, nil))
+		if rec.Code != wantStatus {
+			t.Fatalf("notification for %q returned %d, want %d. Body: %s", id, rec.Code, wantStatus, rec.Body)
+		}
+		return rec
+	}
+	setMute := func(muted string, wantMuted bool) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		handleMessages(rec, httptest.NewRequest(http.MethodPost, "/api/chats/c1/mute", strings.NewReader(`{"muted":`+muted+`}`)))
+		if rec.Code != http.StatusNoContent {
+			t.Fatalf("mute returned %d. Body: %s", rec.Code, rec.Body)
+		}
+		chats, err := store.GetChats()
+		if err != nil || len(chats) != 1 || chats[0].IsMuted != wantMuted {
+			t.Fatalf("mute state in chat list = %#v, err = %v", chats, err)
+		}
+	}
+
+	rec := getNotification("incoming", http.StatusOK)
+	var notification messageNotification
+	if err := json.NewDecoder(rec.Body).Decode(&notification); err != nil {
+		t.Fatal(err)
+	}
+	if notification.Text != "the matching message" || notification.ChatName != "c1" || notification.UnreadCount != 1 {
+		t.Fatalf("unexpected notification: %#v", notification)
+	}
+	getNotification("outgoing", http.StatusNoContent)
+	getNotification("missing", http.StatusNoContent)
+	setMute("true", true)
+	getNotification("incoming", http.StatusNoContent)
+	setMute("false", false)
+	getNotification("incoming", http.StatusOK)
+}

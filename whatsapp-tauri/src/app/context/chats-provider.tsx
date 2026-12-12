@@ -7,7 +7,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { BackendChat, BackendMessage, BackendUser, listBackendChats } from "../backend";
+import { BackendChat, BackendMessage, BackendUser, listBackendChats, setBackendChatMuted } from "../backend";
 import { getDisplayNameFromJid, normalizeJid } from "../utils";
 import { useChatPollingActive } from "../hooks/use-chat-polling-active";
 import { useRealtime } from "./realtime-provider";
@@ -72,6 +72,7 @@ export const ChatsContext = createContext<
       search: string;
       updateSearch: (query: string) => void;
       setChatUnreadCount: (chatId: string, unreadCount: number) => void;
+      setChatMuted: (chatId: string, muted: boolean) => Promise<void>;
       setChatArchived: (chatId: string, archived: boolean) => void;
       chats: Chats;
     }
@@ -255,6 +256,11 @@ export default function ChatsProvider({ children }: PropsWithChildren) {
     }
   }, []);
 
+  const setChatMuted = useCallback(async (chatId: string, muted: boolean) => {
+    await setBackendChatMuted(chatId, muted);
+    await fetchChats();
+  }, [fetchChats]);
+
   useEffect(() => {
     if (pollingActive) void fetchChats();
   }, [fetchChats, pollingActive]);
@@ -273,8 +279,8 @@ export default function ChatsProvider({ children }: PropsWithChildren) {
   }), [filter, chatState.complete]);
   const chats = useMemo(() => ({ ...chatState, filtered }), [chatState, filtered]);
   const value = useMemo(
-    () => ({ chats, filter, search, updateFilter, updateSearch, setChatArchived, setChatUnreadCount }),
-    [chats, filter, search, updateFilter, updateSearch, setChatArchived, setChatUnreadCount]
+    () => ({ chats, filter, search, updateFilter, updateSearch, setChatArchived, setChatMuted, setChatUnreadCount }),
+    [chats, filter, search, updateFilter, updateSearch, setChatArchived, setChatMuted, setChatUnreadCount]
   );
 
   return (

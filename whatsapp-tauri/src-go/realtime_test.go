@@ -142,10 +142,18 @@ func TestLiveMessagePersistencePublishesChatScopedInvalidation(t *testing.T) {
 	}
 	select {
 	case got := <-updates:
-		if got.Type != "message" || got.ChatID != chatJID.String() || len(got.MessageIDs) != 1 || got.MessageIDs[0] != "message-1" {
+		if got.Type != "message" || got.ChatID != chatJID.String() || len(got.MessageIDs) != 1 || got.MessageIDs[0] != "message-1" || !got.Incoming {
 			t.Fatalf("message invalidation = %#v", got)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("timed out waiting for message invalidation")
+	}
+	if !manager.storeMessageEvent(event, "live") {
+		t.Fatal("replayed message failed to persist")
+	}
+	select {
+	case got := <-updates:
+		t.Fatalf("replay published a second event: %#v", got)
+	default:
 	}
 }

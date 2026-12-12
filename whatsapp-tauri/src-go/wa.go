@@ -404,12 +404,13 @@ func (wa *WAManager) storeMessageEventContext(ctx context.Context, evt *events.M
 			log.Printf("[wa] failed to upsert history message pushname %s: %v", evt.Info.Sender, err)
 		}
 	}
-	if err := wa.store.InsertMessageContext(ctx, ourMsg, source == "live"); err != nil {
+	inserted, err := wa.store.insertMessageContext(ctx, ourMsg, source == "live")
+	if err != nil {
 		log.Printf("[wa] Failed to store message %s: %v", evt.Info.ID, err)
 		return false
 	}
-	if source == "live" {
-		publishRealtime(RealtimeEvent{Type: "message", ChatID: ourMsg.ChatJID, MessageIDs: []string{ourMsg.ID}})
+	if source == "live" && inserted {
+		publishRealtime(RealtimeEvent{Type: "message", ChatID: ourMsg.ChatJID, MessageIDs: []string{ourMsg.ID}, Incoming: !ourMsg.IsFromMe && ourMsg.ChatJID != types.StatusBroadcastJID.String()})
 	}
 	return true
 }

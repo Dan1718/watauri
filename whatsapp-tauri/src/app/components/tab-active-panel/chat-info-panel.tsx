@@ -58,9 +58,22 @@ export default function ChatInfoPanel({ chatId, contact, group, messages, userId
   messages: Message[];
   userId: string;
 }) {
-  const { chats: { complete }, setChatArchived } = useChats();
+  const { chats: { complete }, setChatArchived, setChatMuted } = useChats();
   const chat = complete.find((chat) => chat.id === chatId);
-  const [muted, setMuted] = useState(() => Boolean(chat?.muted));
+  const muted = Boolean(chat?.muted);
+  const [savingMute, setSavingMute] = useState(false);
+  const [muteError, setMuteError] = useState(false);
+  const toggleMute = async () => {
+    setSavingMute(true);
+    setMuteError(false);
+    try {
+      await setChatMuted(chatId, !muted);
+    } catch {
+      setMuteError(true);
+    } finally {
+      setSavingMute(false);
+    }
+  };
   const [pinned, setPinned] = useState(() => Boolean(chat?.pinned));
   const archived = Boolean(chat?.archived);
   const [showAll, setShowAll] = useState(false);
@@ -146,13 +159,14 @@ export default function ChatInfoPanel({ chatId, contact, group, messages, userId
                 {group && !group.avatar ? <div className="flex h-full w-full items-center justify-center bg-white/15"><Icon>group</Icon></div> : undefined}
               </Profile>
             </div>
-            <button aria-label={muted ? "Unmute chat" : "Mute chat"} aria-pressed={muted} className={`${actionClass(muted)} absolute`} onClick={() => setMuted((value) => !value)} style={{ bottom: 0, left: 0 }} type="button">
+            <button aria-label={muted ? "Unmute chat" : "Mute chat"} aria-pressed={muted} className={`${actionClass(muted)} absolute`} disabled={!chat || savingMute} onClick={() => void toggleMute()} style={{ bottom: 0, left: 0 }} type="button">
               <Icon>{muted ? "notifications_off" : "notifications"}</Icon>
             </button>
             <button aria-label={pinned ? "Unpin chat" : "Pin chat"} aria-pressed={pinned} className={`${actionClass(pinned)} absolute`} onClick={() => setPinned((value) => !value)} style={{ bottom: 0, right: 0 }} type="button">
               <Icon>{pinned ? "keep_off" : "push_pin"}</Icon>
             </button>
           </div>
+          {muteError && <p role="alert" className="text-sm text-red-300">Could not update chat mute.</p>}
           <h3 className="max-w-full truncate text-xl font-semibold">{group?.name ?? contact?.displayName}</h3>
           {group ? <button className="green-action mt-1 rounded px-1 text-sm text-emerald-400 focus-visible:outline-2 focus-visible:outline-emerald-400" type="button">Add a description</button> : <p className="mt-1 text-sm text-white/50">{contact?.typing ? "typing..." : contact?.statusMessage || "Online"}</p>}
         </section>

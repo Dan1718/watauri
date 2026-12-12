@@ -4,7 +4,7 @@ import {
   UsersThreeIcon,
   XIcon,
 } from "@phosphor-icons/react";
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import TooltipWrapper from "../tooltip-wrapper";
 import { useNewChat } from "@/app/hooks/use-new-chat";
 import { useChats } from "@/app/hooks/use-chats";
@@ -46,6 +46,7 @@ type ChatRowProps = {
   senderName?: string;
   previewMessage: MessageContentPart[];
   isCurrent: boolean;
+  isHighlighted: boolean;
   typingMatchesLastSender: boolean;
   blueTickEnabled: boolean;
   loadCurrentChat: (chat: { chatId: string; page: number; unreadCount: number }) => void;
@@ -58,10 +59,16 @@ const ChatRow = memo(function ChatRow({
   senderName,
   previewMessage,
   isCurrent,
+  isHighlighted,
   typingMatchesLastSender,
   blueTickEnabled,
   loadCurrentChat,
 }: ChatRowProps) {
+  const rowRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (isHighlighted) rowRef.current?.scrollIntoView({ block: "nearest" });
+  }, [isHighlighted]);
+
   const lastMessage = chat.messages[chat.messages.length - 1];
   const previewContent = previewMessage.map((part, index) => part.type === "mention"
     ? <span key={index} style={{ color: "#53bdeb" }}>@{part.target.name ?? part.fallbackText.slice(1)}</span>
@@ -78,6 +85,8 @@ const ChatRow = memo(function ChatRow({
 
   return (
     <button
+      ref={rowRef}
+      style={isHighlighted ? { boxShadow: "inset 0 0 0 2px #21c063" } : undefined}
       onClick={() => loadCurrentChat({
         chatId: chat.id,
         page: 0,
@@ -163,6 +172,8 @@ const ChatRow = memo(function ChatRow({
 const ChatList = memo(function ChatList({
   chats,
   search,
+  highlightedIndex,
+  getChatName,
   isLoading,
   error,
   getContact,
@@ -173,6 +184,8 @@ const ChatList = memo(function ChatList({
 }: {
   chats: Chat[];
   search: string;
+  highlightedIndex: number;
+  getChatName: (chat: Chat) => string;
   isLoading: boolean;
   error: string | null;
   getContact: ReturnType<typeof useContacts>["getContact"];
@@ -199,20 +212,12 @@ const ChatList = memo(function ChatList({
     );
   }
 
-  const visibleCount = pagination.search === search ? pagination.count : CHAT_PAGE_SIZE;
-  const normalizedSearch = search.toLowerCase();
-  const getChatName = (chat: Chat) => {
-    const contactId = typeof chat.contactId === "string" ? chat.contactId : undefined;
-    const contact = contactId ? getContact(contactId) : undefined;
-    return contactId
-      ? resolveContactDisplayName({ name: contact?.name, pushName: contact?.pushName, phoneNumber: contact?.phone, jid: contactId })
-      : chat.groupName ?? getDisplayNameFromJid(chat.id);
-  };
-  const matchingChats = chats.filter((chat) =>
-    !normalizedSearch || getChatName(chat).toLowerCase().includes(normalizedSearch)
+  const visibleCount = Math.max(
+    pagination.search === search ? pagination.count : CHAT_PAGE_SIZE,
+    highlightedIndex + 1,
   );
 
-  const renderChat = (chat: Chat) => {
+  const renderChat = (chat: Chat, index: number) => {
     const contactId = typeof chat.contactId === "string" ? chat.contactId : undefined;
     const contact = contactId ? getContact(contactId) : undefined;
     const lastMessage = chat.messages[chat.messages.length - 1];
@@ -236,6 +241,7 @@ const ChatList = memo(function ChatList({
         senderName={senderName}
         previewMessage={previewMessage}
         isCurrent={chat.id === currentChatId}
+        isHighlighted={index === highlightedIndex}
         typingMatchesLastSender={Boolean(lastMessage && typingContactId === lastMessage.contactId)}
         blueTickEnabled={blueTickEnabled}
         loadCurrentChat={loadCurrentChat}
@@ -243,7 +249,7 @@ const ChatList = memo(function ChatList({
     );
   };
 
-  return matchingChats.length > 0 ? (
+  return chats.length > 0 ? (
     <div
       className="h-full w-full overflow-y-auto"
       onScroll={(event) => {
@@ -252,13 +258,13 @@ const ChatList = memo(function ChatList({
         setPagination((current) => ({
           search,
           count: Math.min(
-            (current.search === search ? current.count : CHAT_PAGE_SIZE) + CHAT_PAGE_SIZE,
-            matchingChats.length,
+            Math.max(current.search === search ? current.count : CHAT_PAGE_SIZE, visibleCount) + CHAT_PAGE_SIZE,
+            chats.length,
           ),
         }));
       }}
     >
-      {matchingChats.slice(0, visibleCount).map(renderChat)}
+      {chats.slice(0, visibleCount).map(renderChat)}
     </div>
   ) : (
     <div className="flex h-full items-center justify-center px-4 text-center text-xl text-white">No chats, contacts or messages found</div>
@@ -387,6 +393,58 @@ function Chats({ selectedTab }: { selectedTab: string }) {
   const { loadCurrentChat, contact, chatId } = useCurrentChat();
   const { profile: { blueTickEnabled } } = useProfile();
 
+  const [searchIndex, setSearchIndex] = useState(0);
+  const sidebarChats = useMemo(
+    () => filtered.filter((chat) => chat.archived === (selectedTab === "archived")),
+    [filtered, selectedTab],
+  );
+  const getChatName = useMemo(() => (chat: Chat) => {
+    const contactId = typeof chat.contactId === "string" ? chat.contactId : undefined;
+    const contact = contactId ? getContact(contactId) : undefined;
+    return contactId
+      ? resolveContactDisplayName({ name: contact?.name, pushName: contact?.pushName, phoneNumber: contact?.phone, jid: contactId })
+      : chat.groupName ?? getDisplayNameFromJid(chat.id);
+  }, [getContact]);
+  const matchingChats = useMemo(() => {
+    const query = search.toLowerCase();
+    return query ? sidebarChats.filter((chat) => getChatName(chat).toLowerCase().includes(query)) : sidebarChats;
+  }, [getChatName, search, sidebarChats]);
+  const highlightedIndex = search ? Math.min(searchIndex, matchingChats.length - 1) : -1;
+
+  useEffect(() => {
+    if (selectedTab !== "chats" && selectedTab !== "archived") return;
+
+    const handleShortcut = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing) return;
+      if (event.target instanceof Element && event.target.closest('[role="menu"], [role="dialog"], [aria-modal="true"]')) return;
+
+      if (event.key === "Escape" && search) {
+        event.preventDefault();
+        updateSearch("");
+        setSearchIndex(0);
+        document.getElementById("active-chat-panel")?.focus();
+        return;
+      }
+
+      if (!event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || !/^[1-9]$/.test(event.key)) return;
+      const chat = sidebarChats[Number(event.key) - 1];
+      if (!chat || isLoading || error) return;
+
+      event.preventDefault();
+      if (event.repeat) return;
+      loadCurrentChat({ chatId: chat.id, page: 0, unreadCount: chat.unreadCount });
+      document.getElementById("active-chat-panel")?.focus();
+    };
+
+    document.addEventListener("keydown", handleShortcut, true);
+    return () => document.removeEventListener("keydown", handleShortcut, true);
+  }, [error, isLoading, loadCurrentChat, search, selectedTab, sidebarChats, updateSearch]);
+
+  function changeSearch(value: string) {
+    updateSearch(value);
+    setSearchIndex(0);
+  }
+
   return (
     <section className="w-full h-full flex flex-col gap-3 p-4 relative">
       <section className="w-full flex justify-between items-center">
@@ -412,10 +470,26 @@ function Chats({ selectedTab }: { selectedTab: string }) {
             className="w-full rounded-full border-2 border-transparent bg-[#2e2f2f] p-2 pl-10 pr-10 text-white caret-[#21c063] outline-none placeholder-gray-400 hover:border-gray-600 focus:border-[#21c063] focus:bg-[#161717]"
             placeholder="Search or start a new chat"
             value={search}
-            onChange={(event) => updateSearch(event.target.value)}
+            onChange={(event) => changeSearch(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+              if (highlightedIndex < 0 || isLoading || error) return;
+
+              if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                event.preventDefault();
+                const step = event.key === "ArrowDown" ? 1 : -1;
+                setSearchIndex(Math.max(0, Math.min(highlightedIndex + step, matchingChats.length - 1)));
+              } else if (event.key === "Enter") {
+                event.preventDefault();
+                if (event.repeat) return;
+                const chat = matchingChats[highlightedIndex];
+                loadCurrentChat({ chatId: chat.id, page: 0, unreadCount: chat.unreadCount });
+                document.getElementById("active-chat-panel")?.focus();
+              }
+            }}
           />
           {search ? (
-            <button aria-label="Clear search" className="absolute right-2 top-1/2 flex -translate-y-1/2 cursor-pointer rounded-full p-1 text-white/80" onClick={() => updateSearch("")} type="button">
+            <button aria-label="Clear search" className="absolute right-2 top-1/2 flex -translate-y-1/2 cursor-pointer rounded-full p-1 text-white/80" onClick={() => changeSearch("")} type="button">
               <XIcon className="size-4" weight="bold" />
             </button>
           ) : null}
@@ -438,7 +512,9 @@ function Chats({ selectedTab }: { selectedTab: string }) {
       </section>
       <section className="flex min-h-0 w-full flex-1 flex-col overflow-hidden">
         <ChatList
-          chats={filtered.filter((chat) => chat.archived === (selectedTab === "archived"))}
+          chats={matchingChats}
+          highlightedIndex={highlightedIndex}
+          getChatName={getChatName}
           search={search}
           isLoading={isLoading}
           error={error}

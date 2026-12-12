@@ -42,6 +42,50 @@ func newUserDataStore() (*UserDataStore, error) {
 	return s, nil
 }
 
+// bindAccount adopts a legacy cache only alongside its persisted session.
+// An empty account records an unknown owner for a populated cache before pairing.
+func (s *UserDataStore) bindAccount(account string, legacySession bool) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`CREATE TABLE IF NOT EXISTS cache_account (
+		singleton INTEGER PRIMARY KEY CHECK (singleton = 1), jid TEXT NOT NULL
+	)`); err != nil {
+		return err
+	}
+	var owner string
+	err = tx.QueryRow(`SELECT jid FROM cache_account WHERE singleton = 1`).Scan(&owner)
+	switch {
+	case err == nil && (account == "" || owner == account && owner != ""):
+		return tx.Commit()
+	case err == nil:
+		return errors.New("cache belongs to a different account")
+	case !errors.Is(err, sql.ErrNoRows):
+		return err
+	}
+	if !legacySession {
+		var populated bool
+		err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM chats)
+			OR EXISTS(SELECT 1 FROM contacts) OR EXISTS(SELECT 1 FROM messages)
+			OR EXISTS(SELECT 1 FROM jid_mappings)`).Scan(&populated)
+		if err != nil {
+			return err
+		}
+		if populated && account != "" {
+			return errors.New("legacy cache has no verified owner")
+		}
+		if !populated && account == "" {
+			return tx.Commit()
+		}
+	}
+	if _, err := tx.Exec(`INSERT INTO cache_account (singleton, jid) VALUES (1, ?)`, account); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (s *UserDataStore) reconcileAvatarAssets() error {
 	type orphan struct{ table, jid string }
 	var missing []orphan
@@ -1316,12 +1360,12 @@ func (s *UserDataStore) InsertHistoryMessagesContext(ctx context.Context, messag
 	if latest != nil {
 		message := latest.message
 		_, err := tx.ExecContext(ctx, `UPDATE chats SET
-			last_message_id = CASE WHEN last_message_timestamp_epoch IS NULL OR last_message_timestamp_epoch <= ? THEN ? ELSE last_message_id END,
-			last_message_text = CASE WHEN last_message_timestamp_epoch IS NULL OR last_message_timestamp_epoch <= ? THEN ? ELSE last_message_text END,
-			last_message_timestamp = CASE WHEN last_message_timestamp_epoch IS NULL OR last_message_timestamp_epoch <= ? THEN ? ELSE last_message_timestamp END,
-			last_message_sender = CASE WHEN last_message_timestamp_epoch IS NULL OR last_message_timestamp_epoch <= ? THEN ? ELSE last_message_sender END,
+			last_message_id = CASE WHEN last_message_timestamp_epoch IS NULL OR last_message_timestamp_epoch < ? THEN ? ELSE last_message_id END,
+			last_message_text = CASE WHEN last_message_timestamp_epoch IS NULL OR last_message_timestamp_epoch < ? THEN ? ELSE last_message_text END,
+			last_message_timestamp = CASE WHEN last_message_timestamp_epoch IS NULL OR last_message_timestamp_epoch < ? THEN ? ELSE last_message_timestamp END,
+			last_message_sender = CASE WHEN last_message_timestamp_epoch IS NULL OR last_message_timestamp_epoch < ? THEN ? ELSE last_message_sender END,
 			last_message_timestamp_epoch = MAX(COALESCE(last_message_timestamp_epoch, ?), ?),
-			is_group = ?, updated_at = CASE WHEN last_message_timestamp_epoch IS NULL OR last_message_timestamp_epoch <= ? THEN ? ELSE updated_at END
+			is_group = ?, updated_at = CASE WHEN last_message_timestamp_epoch IS NULL OR last_message_timestamp_epoch < ? THEN ? ELSE updated_at END
 			WHERE jid = ?`,
 			latest.epoch, message.ID, latest.epoch, message.Text, latest.epoch, message.Timestamp,
 			latest.epoch, message.SenderID, latest.epoch, latest.epoch,

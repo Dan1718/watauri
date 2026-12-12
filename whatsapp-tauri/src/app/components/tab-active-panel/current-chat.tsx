@@ -152,6 +152,7 @@ const MessageList = memo(function MessageList({
   unreadCount,
   unreadAnchorMessageId,
   scrollToBottomRequest,
+  canUseWhatsApp,
   markVisibleMessagesRead,
   markEntireChatRead,
   onOpenMention,
@@ -170,6 +171,7 @@ const MessageList = memo(function MessageList({
   unreadCount: number;
   unreadAnchorMessageId: string | null;
   scrollToBottomRequest: number;
+  canUseWhatsApp: boolean;
   markVisibleMessagesRead: (chatId: string, ids: string[]) => void;
   markEntireChatRead: (chatId: string) => void;
   onOpenMention: (jid: string) => void;
@@ -181,7 +183,7 @@ const MessageList = memo(function MessageList({
   const openingUnreadCount = useRef(unreadCount).current;
   const [openingPositioned, setOpeningPositioned] = useState(false);
   const setScroller = useViewportReadMarking(
-    chatId, markVisibleMessagesRead, !isLoading && (openingUnreadCount === 0 || openingPositioned),
+    chatId, markVisibleMessagesRead, canUseWhatsApp && !isLoading && (openingUnreadCount === 0 || openingPositioned),
   );
   const scrollerRef = useRef<HTMLElement | null>(null);
   const handleScrollerRef = useViewportScrollerRef(setScroller, scrollerRef);
@@ -260,11 +262,11 @@ const MessageList = memo(function MessageList({
         void loadNewerMessages?.();
       } else {
         setFollowingLatest(true);
-        if (openingPositioned && unreadCount > 0) markEntireChatRead(chatId);
+        if (canUseWhatsApp && openingPositioned && unreadCount > 0) markEntireChatRead(chatId);
       }
     });
     return () => cancelAnimationFrame(frame);
-  }, [chatId, hasNewerMessages, isAtBottom, isLoading, loadNewerMessages, markEntireChatRead,
+  }, [canUseWhatsApp, chatId, hasNewerMessages, isAtBottom, isLoading, loadNewerMessages, markEntireChatRead,
     messages.length, openingPositioned, openingUnreadCount, unreadCount]);
 
   const toggleReactionMenu = useCallback((messageId: string) => {
@@ -387,10 +389,12 @@ const MessageList = memo(function MessageList({
 function Composer({
   chatId,
   sendMessage,
+  canUseWhatsApp,
   onSent,
 }: {
   chatId: string;
   sendMessage: (text: string) => boolean;
+  canUseWhatsApp: boolean;
   onSent: () => void;
 }) {
   const [messageText, setMessageText] = useState("");
@@ -457,7 +461,7 @@ function Composer({
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const text = messageText.trim();
-    if (transferLock.current || isRecording) return;
+    if (!canUseWhatsApp || transferLock.current || isRecording) return;
     if (attachment) {
       transferLock.current = true;
       setTransferState("sending");
@@ -699,7 +703,7 @@ function Composer({
       )}
       <button
         type={canSubmit ? "submit" : "button"}
-        disabled={transferState !== "idle"}
+        disabled={!canUseWhatsApp || transferState !== "idle"}
         aria-label={isRecording ? "Send voice message" : canSubmit ? "Send message" : "Record voice message"}
         className={`composer-action-button relative grid size-11 shrink-0 place-items-center overflow-hidden rounded-full transition-colors duration-200 ${isRecording || canSubmit ? "is-send" : "bg-[#242626] text-white"}`}
         onClick={!isRecording && !canSubmit ? () => {
@@ -732,6 +736,7 @@ export default function CurrentChat() {
     unreadAnchorMessageId,
     loadCurrentChat,
     sendMessage,
+    canUseWhatsApp,
     loadOlderMessages,
     markVisibleMessagesRead,
     markEntireChatRead,
@@ -812,6 +817,7 @@ export default function CurrentChat() {
             hasNewerMessages={hasNewerMessages}
             loadNewerMessages={loadNewerMessages}
             loadOlderMessages={loadOlderMessages}
+            canUseWhatsApp={canUseWhatsApp}
             markVisibleMessagesRead={markVisibleMessagesRead}
             markEntireChatRead={markEntireChatRead}
             onOpenMention={openMentionedChat}
@@ -828,6 +834,7 @@ export default function CurrentChat() {
               key={chatId}
               chatId={chatId}
               sendMessage={sendMessage}
+              canUseWhatsApp={canUseWhatsApp}
               onSent={() => setScrollToBottomRequest((request) => request + 1)}
             />
           )}

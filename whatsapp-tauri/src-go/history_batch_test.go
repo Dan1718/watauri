@@ -408,3 +408,19 @@ func BenchmarkHistoryParticipantPersistence(b *testing.B) {
 		}
 	})
 }
+
+func TestHistoryBackfillDoesNotReplaceEqualTimestampLivePreview(t *testing.T) {
+	newTestStore(t)
+	const timestamp = "2025-01-01T00:00:00Z"
+	insertTestMessages(t, Message{ID: "live", Timestamp: timestamp, Text: "live preview"})
+	inserted, err := store.InsertHistoryMessages([]Message{{
+		ID: "history", ChatJID: "c1", SenderID: "sender", Timestamp: timestamp, Text: "backfill",
+	}}, nil)
+	if err != nil || inserted != 1 {
+		t.Fatalf("history inserted = %d, err = %v", inserted, err)
+	}
+	chats, err := store.GetChats()
+	if err != nil || len(chats) != 1 || chats[0].LastMessage == nil || chats[0].LastMessage.ID != "live" {
+		t.Fatalf("chats = %+v, err = %v; want live preview", chats, err)
+	}
+}

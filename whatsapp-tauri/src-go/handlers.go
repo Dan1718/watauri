@@ -554,30 +554,31 @@ func handleProfile(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(profile)
 }
 
+func requirePaired(handler http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		auth := wa.authSnapshot()
+		if !auth.Paired {
+			writeJSONError(w, "No verified WhatsApp account", http.StatusUnauthorized)
+			return
+		}
+		if r.Method == http.MethodPost &&
+			(strings.HasSuffix(r.URL.Path, "/send") || strings.HasSuffix(r.URL.Path, "/read") || r.URL.Path == "/api/media/upload") &&
+			auth.Status != "connected" {
+			writeJSONError(w, "WhatsApp is offline", http.StatusServiceUnavailable)
+			return
+		}
+		handler(w, r)
+	}
+}
+
 func handleAuthStatus(w http.ResponseWriter, r *http.Request) {
-	status := wa.GetStatus()
-	hasQR := wa.GetQR() != ""
-	log.Printf("[http] GET /api/auth/status -> status=%s hasQR=%v", status, hasQR)
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]string{
-		"status": status,
-		"qr":     wa.GetQR(),
-		"error":  wa.GetAuthError(),
-	})
+	json.NewEncoder(w).Encode(wa.authSnapshot())
 }
 
 func handleAuthStart(w http.ResponseWriter, r *http.Request) {
-	log.Println("[http] POST /api/auth/start requested")
 	wa.StartPairing()
-	status := wa.GetStatus()
-	hasQR := wa.GetQR() != ""
-	log.Printf("[http] POST /api/auth/start -> status=%s hasQR=%v", status, hasQR)
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]string{
-		"status": status,
-		"qr":     wa.GetQR(),
-		"error":  wa.GetAuthError(),
-	})
+	handleAuthStatus(w, r)
 }
 
 func handleAuthLogout(w http.ResponseWriter, r *http.Request) {
@@ -594,7 +595,11 @@ func handleAuthLogout(w http.ResponseWriter, r *http.Request) {
 
 func handleAuthReset(w http.ResponseWriter, r *http.Request) {
 	log.Println("[http] POST /api/auth/reset requested")
-	wa.ResetSession()
+	if err := wa.ResetSession(); err != nil {
+		log.Printf("[http] POST /api/auth/reset error: %v", err)
+		writeJSONError(w, "session reset failed", http.StatusInternalServerError)
+		return
+	}
 	log.Println("[http] POST /api/auth/reset -> 200 (session cleared)")
 	w.WriteHeader(http.StatusOK)
 }

@@ -66,8 +66,10 @@ function EmojiPicker({ id, onSelect, onDismiss }: {
 export default function ComposerInput({
   value,
   onChange,
+  readOnly = false,
 }: {
   value: string;
+  readOnly?: boolean;
   onChange: (text: string) => void;
 }) {
   const id = useId();
@@ -122,6 +124,7 @@ export default function ComposerInput({
   }
 
   function insertEmoji(emoji: string, start: number, end: number, text = value) {
+    if (readOnly) return;
     const next = text.slice(0, start) + emoji + text.slice(end);
     const position = start + emoji.length;
     setDismissed(true);
@@ -184,6 +187,7 @@ export default function ComposerInput({
         className="h-11 w-full rounded-full bg-[#242626] py-3 pl-4 pr-12 text-sm text-white caret-green-400 outline-none placeholder:text-white/60"
         placeholder="Type a message"
         value={value}
+        readOnly={readOnly}
         onFocus={(event) => {
           setFocused(true);
           trackSelection(event.currentTarget);
@@ -216,6 +220,7 @@ export default function ComposerInput({
       <button
         type="button"
         aria-label={pickerOpen ? "Close emoji picker" : "Open emoji picker"}
+        disabled={readOnly}
         aria-haspopup="dialog"
         aria-expanded={pickerOpen}
         aria-controls={pickerOpen ? pickerId : undefined}

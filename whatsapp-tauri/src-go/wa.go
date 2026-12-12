@@ -443,15 +443,9 @@ func messageFromEvent(evt *events.Message) (Message, bool) {
 			text = ext.GetText()
 		}
 	}
-	mediaType := ""
-	if evt.Message.GetImageMessage() != nil {
-		mediaType = "image"
-	} else if evt.Message.GetVideoMessage() != nil {
-		mediaType = "video"
-	} else if evt.Message.GetAudioMessage() != nil {
-		mediaType = "audio"
-	} else if evt.Message.GetDocumentMessage() != nil {
-		mediaType = "document"
+	mediaType, caption, name, payload := attachmentFromMessage(evt.Message, !evt.IsViewOnce && !evt.IsEphemeral)
+	if text == "" && !evt.IsViewOnce {
+		text = caption
 	}
 	if text == "" && mediaType == "" {
 		return Message{}, false
@@ -464,15 +458,17 @@ func messageFromEvent(evt *events.Message) (Message, bool) {
 	}
 	chatJID := evt.Info.Chat.String()
 	ourMsg := Message{
-		ID:            evt.Info.ID,
-		ChatJID:       chatJID,
-		SenderID:      evt.Info.Sender.String(),
-		Text:          text,
-		Timestamp:     evt.Info.Timestamp.Format(time.RFC3339),
-		Status:        status,
-		MediaType:     mediaType,
-		IsFromMe:      evt.Info.IsFromMe,
-		MentionedJIDs: extractMentionedJIDs(evt.Message),
+		ID:             evt.Info.ID,
+		ChatJID:        chatJID,
+		SenderID:       evt.Info.Sender.String(),
+		Text:           text,
+		Timestamp:      evt.Info.Timestamp.Format(time.RFC3339),
+		Status:         status,
+		MediaType:      mediaType,
+		AttachmentName: name,
+		MediaPayload:   payload,
+		IsFromMe:       evt.Info.IsFromMe,
+		MentionedJIDs:  extractMentionedJIDs(evt.Message),
 	}
 	return ourMsg, true
 }
@@ -1040,6 +1036,10 @@ func intPointer(value int) *int { return &value }
 func (wa *WAManager) SendText(ctx context.Context, chatID, text, clientSendID string) (result Message, resultErr error) {
 	ctx, finish := traceStart(ctx, "whatsapp.send_text", map[string]any{"text_bytes": len(text), "client_send_id_present": clientSendID != ""})
 	defer func() { finish(resultErr) }()
+	return wa.sendOutgoing(ctx, chatID, text, clientSendID, nil)
+}
+
+func (wa *WAManager) sendOutgoing(ctx context.Context, chatID, text, clientSendID string, attachment *stagedAttachment) (Message, error) {
 	to, err := types.ParseJID(chatID)
 	if err != nil {
 		return Message{}, fmt.Errorf("%w: %v", errInvalidChatID, err)
@@ -1069,8 +1069,19 @@ func (wa *WAManager) SendText(ctx context.Context, chatID, text, clientSendID st
 		IsFromMe:      true,
 		MentionedJIDs: []string{},
 	}
+	wire := &waE2E.Message{Conversation: proto.String(text)}
+	if attachment != nil {
+		wire, err = uploadAttachment(ctx, client, attachment, text)
+		if err != nil {
+			return Message{}, err
+		}
+		message.MediaType, _, message.AttachmentName, message.MediaPayload = attachmentFromMessage(wire, true)
+		if len(message.MediaPayload) > 0 {
+			message.AttachmentName = attachment.name
+		}
+	}
 	return wa.dispatchOutgoing(ctx, message, func() (whatsmeow.SendResponse, error) {
-		return client.SendMessage(ctx, to, &waE2E.Message{Conversation: proto.String(text)}, whatsmeow.SendRequestExtra{ID: id})
+		return client.SendMessage(ctx, to, wire, whatsmeow.SendRequestExtra{ID: id})
 	})
 }
 

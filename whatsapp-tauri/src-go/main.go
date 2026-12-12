@@ -48,7 +48,9 @@ func main() {
 	http.HandleFunc("/api/auth/reset", withCORS(handleAuthReset))
 	http.HandleFunc("/api/contacts", withCORS(handleContacts))
 	http.HandleFunc("/api/avatars/", withCORS(handleAvatar))
-	log.Println("[main] Registered 11 HTTP handlers")
+	http.HandleFunc("/api/media/upload", withCORS(handleAttachmentUpload))
+	http.HandleFunc("/api/media/{messageId}", handleAttachmentDownload)
+	log.Println("[main] Registered 13 HTTP handlers")
 
 	log.Printf("[main] Listening on :8090 at %s", time.Now().Format(time.RFC3339))
 	log.Fatal(http.Serve(listener, nil))

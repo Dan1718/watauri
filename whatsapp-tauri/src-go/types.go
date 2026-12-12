@@ -16,18 +16,20 @@ type User struct {
 }
 
 type Message struct {
-	Unread        bool     `json:"unread"`
-	ID            string   `json:"id"`
-	ClientSendID  string   `json:"clientSendId,omitempty"`
-	ChatJID       string   `json:"chatJid"`
-	SenderID      string   `json:"senderId"`
-	Text          string   `json:"text"`
-	Timestamp     string   `json:"timestamp"`
-	Status        string   `json:"status"`
-	MediaType     string   `json:"mediaType,omitempty"`
-	IsFromMe      bool     `json:"isFromMe"`
-	MentionedJIDs []string `json:"mentionedJids"`
-	Revision      int64    `json:"-"`
+	Unread         bool     `json:"unread"`
+	ID             string   `json:"id"`
+	ClientSendID   string   `json:"clientSendId,omitempty"`
+	ChatJID        string   `json:"chatJid"`
+	SenderID       string   `json:"senderId"`
+	Text           string   `json:"text"`
+	Timestamp      string   `json:"timestamp"`
+	Status         string   `json:"status"`
+	MediaType      string   `json:"mediaType,omitempty"`
+	AttachmentName string   `json:"attachmentName,omitempty"`
+	MediaPayload   []byte   `json:"-"`
+	IsFromMe       bool     `json:"isFromMe"`
+	MentionedJIDs  []string `json:"mentionedJids"`
+	Revision       int64    `json:"-"`
 }
 
 type Profile struct {

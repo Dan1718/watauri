@@ -26,6 +26,8 @@ export type BackendMessage = {
   timestamp: string;
   status: "pending" | "received" | "sent" | "delivered" | "read";
   mediaType?: string;
+  attachmentName?: string;
+  chatJid?: string;
   isFromMe?: boolean;
   unread?: boolean;
   mentionedJids?: string[];
@@ -124,6 +126,26 @@ export const sendBackendMessage = (chatId: string, text: string, clientSendId: s
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ text, clientSendId }),
   });
+
+async function attachmentRequest<T>(path: string, init: RequestInit): Promise<T> {
+  const response = await fetch(`${API_BASE}${path}`, init).catch(() => {
+    throw new Error("Could not reach the attachment service");
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error ?? "Attachment transfer failed");
+  return result;
+}
+
+export async function sendBackendAttachment(chatId: string, file: File, caption: string) {
+  const body = new FormData();
+  body.set("file", file);
+  const { id } = await attachmentRequest<{ id: string }>("/api/media/upload", { method: "POST", body });
+  return attachmentRequest<BackendMessage>(`/api/chats/${encodeURIComponent(chatId)}/send`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mediaId: id, text: caption }),
+  });
+}
 
 export const markBackendChatRead = (chatId: string, sendReceipt: boolean, messageIds: string[]) => {
   return request<{ unreadCount: number }>(`/api/chats/${chatId}/read`, {

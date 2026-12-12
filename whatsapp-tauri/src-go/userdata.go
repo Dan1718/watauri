@@ -239,6 +239,14 @@ func (s *UserDataStore) migrate() error {
 	if _, err := tx.Exec(`UPDATE contacts SET avatar = CASE WHEN avatar_id IS NOT NULL AND length(avatar_id)=32 AND avatar_id NOT GLOB '*[^0-9a-f]*' THEN '/api/avatars/' || avatar_id ELSE NULL END`); err != nil {
 		return err
 	}
+	for _, column := range []struct{ name, definition string }{
+		{"attachment_name", "TEXT NOT NULL DEFAULT ''"},
+		{"media_payload", "BLOB"},
+	} {
+		if err := addColumnIfMissing(tx, "messages", column.name, column.definition); err != nil {
+			return err
+		}
+	}
 	if err := addColumnIfMissing(tx, "messages", "timestamp_epoch", "INTEGER"); err != nil {
 		return err
 	}
@@ -1073,8 +1081,8 @@ func (s *UserDataStore) insertMessageLocked(ctx context.Context, msg Message, in
 		return false, err
 	}
 	result, err := tx.ExecContext(ctx,
-		`INSERT OR IGNORE INTO messages (id, chat_jid, sender_jid, text, timestamp, timestamp_epoch, status, media_type, is_from_me, mentioned_jids, revision, unread) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
-		msg.ID, msg.ChatJID, msg.SenderID, msg.Text, msg.Timestamp, epoch, msg.Status, msg.MediaType, boolToInt(msg.IsFromMe), string(mentionedJIDs), boolToInt(incrementUnread && !msg.IsFromMe && msg.Status != "read"),
+		`INSERT OR IGNORE INTO messages (id, chat_jid, sender_jid, text, timestamp, timestamp_epoch, status, media_type, is_from_me, mentioned_jids, attachment_name, media_payload, revision, unread) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+		msg.ID, msg.ChatJID, msg.SenderID, msg.Text, msg.Timestamp, epoch, msg.Status, msg.MediaType, boolToInt(msg.IsFromMe), string(mentionedJIDs), msg.AttachmentName, msg.MediaPayload, boolToInt(incrementUnread && !msg.IsFromMe && msg.Status != "read"),
 	)
 	if err != nil {
 		tx.Rollback()
@@ -1245,7 +1253,7 @@ func (s *UserDataStore) InsertHistoryMessagesContext(ctx context.Context, messag
 		return 0, err
 	}
 	firstRevision := lastRevision - int64(len(prepared)) + 1
-	insertStmt, err := tx.PrepareContext(ctx, `INSERT OR IGNORE INTO messages (id, chat_jid, sender_jid, text, timestamp, timestamp_epoch, status, media_type, is_from_me, mentioned_jids, revision, unread) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`)
+	insertStmt, err := tx.PrepareContext(ctx, `INSERT OR IGNORE INTO messages (id, chat_jid, sender_jid, text, timestamp, timestamp_epoch, status, media_type, is_from_me, mentioned_jids, attachment_name, media_payload, revision, unread) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`)
 	if err != nil {
 		return 0, err
 	}
@@ -1262,7 +1270,7 @@ func (s *UserDataStore) InsertHistoryMessagesContext(ctx context.Context, messag
 			message.Status = "read"
 		}
 		result, err := insertStmt.ExecContext(ctx, message.ID, chatJID, message.SenderID, message.Text, message.Timestamp, item.epoch,
-			message.Status, message.MediaType, boolToInt(message.IsFromMe), item.mentions, firstRevision+int64(i))
+			message.Status, message.MediaType, boolToInt(message.IsFromMe), item.mentions, message.AttachmentName, message.MediaPayload, firstRevision+int64(i))
 		if err != nil {
 			log.Printf("[store] InsertHistoryMessages(%s) insert error: %v (%v)", message.ID, err, time.Since(start))
 			return 0, err
@@ -1477,7 +1485,7 @@ func (s *UserDataStore) GetMessagesContext(ctx context.Context, chatJID string, 
 	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(revision), 0) FROM messages WHERE chat_jid = ?`, chatJID).Scan(&latestRevision); err != nil {
 		return nil, false, 0, err
 	}
-	query := `SELECT id, sender_jid, text, timestamp, status, media_type, is_from_me, mentioned_jids, revision, unread FROM messages WHERE chat_jid = ?`
+	query := `SELECT id, sender_jid, text, timestamp, status, media_type, is_from_me, mentioned_jids, revision, unread, attachment_name FROM messages WHERE chat_jid = ?`
 	args := []any{chatJID}
 	orderBy := ` ORDER BY timestamp_epoch DESC, id DESC`
 	reverse := true
@@ -1514,7 +1522,7 @@ func (s *UserDataStore) GetMessagesContext(ctx context.Context, chatJID string, 
 		var mediaType, mentionedJIDs sql.NullString
 		var isFromMe int
 
-		if err := rows.Scan(&m.ID, &m.SenderID, &m.Text, &m.Timestamp, &m.Status, &mediaType, &isFromMe, &mentionedJIDs, &m.Revision, &m.Unread); err != nil {
+		if err := rows.Scan(&m.ID, &m.SenderID, &m.Text, &m.Timestamp, &m.Status, &mediaType, &isFromMe, &mentionedJIDs, &m.Revision, &m.Unread, &m.AttachmentName); err != nil {
 			log.Printf("[store] GetMessages(%s) row scan error: %v (%v)", chatJID, err, time.Since(start))
 			return nil, false, 0, err
 		}
@@ -1920,7 +1928,7 @@ func (s *UserDataStore) getMessagesBeforeAnchorContext(ctx context.Context, chat
 		return []Message{}, false, nil
 	}
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, sender_jid, text, timestamp, status, media_type, is_from_me, mentioned_jids, revision, unread
+		SELECT id, sender_jid, text, timestamp, status, media_type, is_from_me, mentioned_jids, revision, unread, attachment_name
 		FROM messages
 		WHERE chat_jid = ?
 		  AND (timestamp_epoch < ? OR (timestamp_epoch = ? AND id < ?))
@@ -1949,7 +1957,7 @@ func (s *UserDataStore) getMessagesFromAnchorContext(ctx context.Context, chatJI
 	}
 
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, sender_jid, text, timestamp, status, media_type, is_from_me, mentioned_jids, revision, unread
+		SELECT id, sender_jid, text, timestamp, status, media_type, is_from_me, mentioned_jids, revision, unread, attachment_name
 		FROM messages
 		WHERE chat_jid = ?
 		  AND (timestamp_epoch > ? OR (timestamp_epoch = ? AND id >= ?))
@@ -1990,6 +1998,7 @@ func scanMessageRows(rows *sql.Rows, chatJID string) ([]Message, error) {
 			&mentionedJIDs,
 			&message.Revision,
 			&message.Unread,
+			&message.AttachmentName,
 		); err != nil {
 			return nil, err
 		}

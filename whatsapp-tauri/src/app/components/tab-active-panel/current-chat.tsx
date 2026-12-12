@@ -1,3 +1,6 @@
+import { open } from "@tauri-apps/plugin-dialog";
+import { readFile, stat } from "@tauri-apps/plugin-fs";
+import { sendBackendAttachment } from "@/app/backend";
 import { FormEvent, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowDownIcon } from "@phosphor-icons/react";
 import dayjs from "dayjs";
@@ -399,7 +402,31 @@ function Composer({
   const [isDrawerReady, setIsDrawerReady] = useState(false);
   const [isAttachmentDrawerOpen, setIsAttachmentDrawerOpen] = useState(false);
   const [isMediaDrawerOpen, setIsMediaDrawerOpen] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [attachment, setAttachment] = useState<{ path: string; name: string } | null>(null);
+  const [transferState, setTransferState] = useState<"idle" | "selecting" | "sending">("idle");
+  const [transferError, setTransferError] = useState<string | null>(null);
+  const transferLock = useRef(false);
+
+  const selectAttachment = async (photosOnly = false) => {
+    if (transferLock.current) return;
+    transferLock.current = true;
+    setTransferError(null);
+    setTransferState("selecting");
+    try {
+      const selected = await open(photosOnly ? {
+        filters: [{ name: "Images", extensions: ["jpg", "jpeg", "png", "webp", "gif", "heic", "avif"] }],
+      } : {});
+      if (selected !== null) {
+        setAttachment({ path: selected, name: selected.split(/[\\/]/).pop() ?? selected });
+        setIsDrawerOpen(false);
+      }
+    } catch {
+      setTransferError("Could not open the file picker. Try again.");
+    } finally {
+      transferLock.current = false;
+      setTransferState("idle");
+    }
+  };
 
   useEffect(() => {
     if (recordingState !== "recording") return;
@@ -424,12 +451,36 @@ function Composer({
   };
 
   const formattedTime = `${Math.floor(recordingSeconds / 60)}:${String(recordingSeconds % 60).padStart(2, "0")}`;
-  const hasText = messageText.length > 0;
+  const canSubmit = messageText.length > 0 || attachment !== null;
   const isRecording = recordingState !== "idle";
 
-  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const text = messageText.trim();
+    if (transferLock.current || isRecording) return;
+    if (attachment) {
+      transferLock.current = true;
+      setTransferState("sending");
+      setTransferError(null);
+      try {
+        const maxSize = 32 * 1024 * 1024;
+        const info = await stat(attachment.path);
+        if (!info.isFile || info.size === 0 || info.size > maxSize) {
+          throw new Error("Choose a non-empty file up to 32 MiB.");
+        }
+        const bytes = await readFile(attachment.path);
+        await sendBackendAttachment(chatId, new File([bytes], attachment.name), text);
+        setAttachment(null);
+        setMessageText("");
+        onSent();
+      } catch (error) {
+        setTransferError(error instanceof Error ? error.message : "Could not read or send the file. Try again.");
+      } finally {
+        transferLock.current = false;
+        setTransferState("idle");
+      }
+      return;
+    }
     if (!text) return;
     if (sendMessage(text)) {
       setMessageText("");
@@ -440,8 +491,18 @@ function Composer({
   const paused = recordingState === "paused";
 
   return (
-    <form className="z-30 flex h-auto w-full gap-2 px-4 pb-2 pt-2" onSubmit={handleSubmit}>
-      <input ref={fileInputRef} type="file" hidden />
+    <form className="z-30 flex h-auto w-full flex-wrap gap-2 px-4 pb-2 pt-2" onSubmit={handleSubmit}>
+      {attachment ? (
+        <div className="flex items-center w-full gap-3 text-sm text-white">
+          <span className="min-w-0 truncate" title={attachment.name}>{attachment.name}</span>
+          <button type="button" disabled={transferState !== "idle"} className="shrink-0 text-white/70" onClick={() => {
+            setAttachment(null);
+            setTransferError(null);
+          }}>Remove</button>
+          {transferState === "sending" ? <span role="status">Sending…</span> : null}
+        </div>
+      ) : null}
+      {transferError ? <p role="alert" className="w-full text-sm text-red-300">{transferError}</p> : null}
       {!isRecording ? (
         <div
           className="relative h-11 shrink-0 motion-reduce:transition-none"
@@ -492,7 +553,7 @@ function Composer({
               className={`absolute ${isDrawerReady ? "pointer-events-auto" : "pointer-events-none"}`}
               style={{ top: -18, left: -17, width: 22, height: 24, borderRadius: 999 }}
             />
-            <button type="button" aria-label="Attach file" aria-expanded={isAttachmentDrawerOpen} tabIndex={isDrawerReady ? 0 : -1} className="absolute z-20 grid size-6 cursor-pointer place-items-center bg-transparent" style={{ backgroundColor: "transparent" }} onClick={() => fileInputRef.current?.click()}>
+            <button type="button" aria-label="Attach file" aria-expanded={isAttachmentDrawerOpen} tabIndex={isDrawerReady ? 0 : -1} className="absolute z-20 grid size-6 cursor-pointer place-items-center bg-transparent" style={{ backgroundColor: "transparent" }} disabled={transferState !== "idle"} onClick={() => void selectAttachment()}>
               <span aria-hidden="true" className="material-symbols-outlined !text-[24px]" style={{ color: "#8a8a92" }}>attach_file</span>
             </button>
             <button
@@ -507,6 +568,8 @@ function Composer({
             <button
               type="button"
               aria-label="Attach photo"
+              disabled={transferState !== "idle"}
+              onClick={() => void selectAttachment(true)}
               tabIndex={isDrawerOpen ? 0 : -1}
               className={`absolute z-10 grid h-6 cursor-pointer place-items-center bg-transparent ${isAttachmentDrawerOpen ? "pointer-events-auto" : "pointer-events-none"}`}
               style={{ top: -45, left: -10, width: 44, backgroundColor: "transparent", opacity: isAttachmentDrawerOpen ? 1 : 0, transform: `translateY(${isAttachmentDrawerOpen ? 0 : 8}px)`, transition: "transform 250ms ease-out, opacity 150ms ease-out" }}
@@ -632,19 +695,20 @@ function Composer({
           </button>
         </div>
       ) : (
-        <ComposerInput key={chatId} value={messageText} onChange={setMessageText} />
+        <ComposerInput value={messageText} onChange={setMessageText} readOnly={transferState === "sending"} />
       )}
       <button
-        type={hasText ? "submit" : "button"}
-        aria-label={isRecording ? "Send voice message" : hasText ? "Send message" : "Record voice message"}
-        className={`composer-action-button relative grid size-11 shrink-0 place-items-center overflow-hidden rounded-full transition-colors duration-200 ${isRecording || hasText ? "is-send" : "bg-[#242626] text-white"}`}
-        onClick={!isRecording && !hasText ? () => {
+        type={canSubmit ? "submit" : "button"}
+        disabled={transferState !== "idle"}
+        aria-label={isRecording ? "Send voice message" : canSubmit ? "Send message" : "Record voice message"}
+        className={`composer-action-button relative grid size-11 shrink-0 place-items-center overflow-hidden rounded-full transition-colors duration-200 ${isRecording || canSubmit ? "is-send" : "bg-[#242626] text-white"}`}
+        onClick={!isRecording && !canSubmit ? () => {
           setRecordingSeconds(0);
           setRecordingState("recording");
         } : undefined}
       >
-        <span aria-hidden="true" className={`material-symbols-outlined absolute !text-[25px] transition-all duration-200 ${isRecording || hasText ? "-translate-y-2 scale-50 opacity-0" : "translate-y-0 scale-100 opacity-100"}`} style={{ color: "#8a8a92" }}>mic</span>
-        <span aria-hidden="true" className={`material-symbols-outlined absolute !text-[25px] text-[#081c15] transition-all duration-200 ${hasText ? "translate-y-0 scale-100 opacity-100" : "translate-y-2 scale-50 opacity-0"}`}>arrow_upward</span>
+        <span aria-hidden="true" className={`material-symbols-outlined absolute !text-[25px] transition-all duration-200 ${isRecording || canSubmit ? "-translate-y-2 scale-50 opacity-0" : "translate-y-0 scale-100 opacity-100"}`} style={{ color: "#8a8a92" }}>mic</span>
+        <span aria-hidden="true" className={`material-symbols-outlined absolute !text-[25px] text-[#081c15] transition-all duration-200 ${canSubmit ? "translate-y-0 scale-100 opacity-100" : "translate-y-2 scale-50 opacity-0"}`}>arrow_upward</span>
         <span aria-hidden="true" className={`material-symbols-outlined absolute !text-[25px] text-[#081c15] transition-all duration-200 ${isRecording ? "translate-y-0 scale-100 opacity-100" : "translate-y-2 scale-50 opacity-0"}`}>arrow_upward</span>
       </button>
     </form>
@@ -761,6 +825,7 @@ export default function CurrentChat() {
             </div>
           ) : (
             <Composer
+              key={chatId}
               chatId={chatId}
               sendMessage={sendMessage}
               onSent={() => setScrollToBottomRequest((request) => request + 1)}

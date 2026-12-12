@@ -6,6 +6,9 @@
   "permissions": [
     "core:default",
     "opener:default",
+    "dialog:allow-open",
+    "fs:allow-read-file",
+    "fs:allow-stat",
     "shell:allow-open"
   ]
 }

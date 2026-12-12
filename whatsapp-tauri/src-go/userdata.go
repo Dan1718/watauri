@@ -674,7 +674,7 @@ func (s *UserDataStore) GetChatsContext(ctx context.Context) ([]Chat, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT
 		c.jid, c.name, c.avatar,
 		m.id, m.chat_jid, m.sender_jid, m.text, m.timestamp, m.status, m.media_type, m.is_from_me, m.mentioned_jids,
-		c.unread_count, c.is_group, c.is_archived, c.is_starred, c.is_community,
+		c.unread_count, c.is_group, c.is_archived, c.is_starred, c.is_community, c.is_muted,
 		gm.chat_jid, gm.description, gm.owner_jid, gm.created_at,
 		gm.is_locked, gm.is_announce, gm.is_ephemeral, gm.disappearing_timer,
 		gm.is_join_approval_required, gm.parent_group_jid, gm.linked_parent_jid,
@@ -697,7 +697,7 @@ func (s *UserDataStore) GetChatsContext(ctx context.Context) ([]Chat, error) {
 		var name, avatar sql.NullString
 		var lastMsgID, lastMsgChatJID, lastMsgSender, lastMsgText, lastMsgTS, lastMsgStatus, lastMsgMediaType, lastMsgMentionedJIDs sql.NullString
 		var lastMsgIsFromMe sql.NullInt64
-		var isGroup, isArchived, isStarred, isCommunity int
+		var isGroup, isArchived, isStarred, isCommunity, isMuted int
 		var metadataChatJID, metadataDescription, metadataOwnerJID, metadataCreatedAt sql.NullString
 		var metadataIsLocked, metadataIsAnnouncement, metadataIsEphemeral, metadataDisappearingTimer sql.NullInt64
 		var metadataNeedsJoinApproval sql.NullInt64
@@ -706,7 +706,7 @@ func (s *UserDataStore) GetChatsContext(ctx context.Context) ([]Chat, error) {
 
 		if err := rows.Scan(&c.ID, &name, &avatar,
 			&lastMsgID, &lastMsgChatJID, &lastMsgSender, &lastMsgText, &lastMsgTS, &lastMsgStatus, &lastMsgMediaType, &lastMsgIsFromMe, &lastMsgMentionedJIDs,
-			&c.UnreadCount, &isGroup, &isArchived, &isStarred, &isCommunity,
+			&c.UnreadCount, &isGroup, &isArchived, &isStarred, &isCommunity, &isMuted,
 			&metadataChatJID, &metadataDescription, &metadataOwnerJID, &metadataCreatedAt,
 			&metadataIsLocked, &metadataIsAnnouncement, &metadataIsEphemeral, &metadataDisappearingTimer,
 			&metadataNeedsJoinApproval, &metadataParentJID, &metadataLinkedParentJID,
@@ -751,7 +751,7 @@ func (s *UserDataStore) GetChatsContext(ctx context.Context) ([]Chat, error) {
 		c.IsCommunity = intToBool(isCommunity)
 		c.CanSend = true
 		c.IsPinned = false
-		c.IsMuted = false
+		c.IsMuted = intToBool(isMuted)
 		c.IsFavorite = c.IsStarred
 		if metadataChatJID.Valid {
 			metadata := &GroupMetadata{
@@ -946,17 +946,22 @@ func (s *UserDataStore) InsertMessage(msg Message, incrementUnread bool) error {
 }
 
 func (s *UserDataStore) InsertMessageContext(ctx context.Context, msg Message, incrementUnread bool) error {
+	_, err := s.insertMessageContext(ctx, msg, incrementUnread)
+	return err
+}
+
+func (s *UserDataStore) insertMessageContext(ctx context.Context, msg Message, incrementUnread bool) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	start := time.Now()
 	epoch, err := timestampEpoch(msg.Timestamp)
 	if err != nil {
-		return err
+		return false, err
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	// Satisfy the messages.chat_jid foreign key before inserting the message.
@@ -966,13 +971,13 @@ func (s *UserDataStore) InsertMessageContext(ctx context.Context, msg Message, i
 		msg.ChatJID, boolToInt(strings.HasSuffix(msg.ChatJID, "@g.us")), time.Now().Format(time.RFC3339),
 	); err != nil {
 		tx.Rollback()
-		return err
+		return false, err
 	}
 
 	mentionedJIDs, err := json.Marshal(msg.MentionedJIDs)
 	if err != nil {
 		tx.Rollback()
-		return err
+		return false, err
 	}
 	result, err := tx.ExecContext(ctx,
 		`INSERT OR IGNORE INTO messages (id, chat_jid, sender_jid, text, timestamp, timestamp_epoch, status, media_type, is_from_me, mentioned_jids, revision) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
@@ -981,23 +986,23 @@ func (s *UserDataStore) InsertMessageContext(ctx context.Context, msg Message, i
 	if err != nil {
 		tx.Rollback()
 		log.Printf("[store] InsertMessage(%s) error: %v (%v)", msg.ID, err, time.Since(start))
-		return err
+		return false, err
 	}
 
 	rows, err := result.RowsAffected()
 	if err != nil {
 		tx.Rollback()
-		return err
+		return false, err
 	}
 	if rows > 0 {
 		revision, err := nextMessageRevision(tx)
 		if err != nil {
 			tx.Rollback()
-			return err
+			return false, err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE messages SET revision = ? WHERE id = ?`, revision, msg.ID); err != nil {
 			tx.Rollback()
-			return err
+			return false, err
 		}
 		unreadIncrement := 0
 		if incrementUnread && !msg.IsFromMe {
@@ -1063,14 +1068,14 @@ func (s *UserDataStore) InsertMessageContext(ctx context.Context, msg Message, i
 		)
 		if err != nil {
 			tx.Rollback()
-			return err
+			return false, err
 		}
 	}
 
 	if err := tx.Commit(); err != nil {
-		return err
+		return false, err
 	}
-	return nil
+	return rows > 0, nil
 }
 
 // InsertHistoryMessages stores one conversation's parsed history in a single
@@ -1865,4 +1870,43 @@ func decodeMentionedJIDs(encoded string) []string {
 		return []string{}
 	}
 	return mentionedJIDs
+}
+
+func (s *UserDataStore) SetChatMuted(ctx context.Context, chatID string, muted bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	result, err := s.db.ExecContext(ctx, `UPDATE chats SET is_muted = ?, mute_until = NULL WHERE jid = ?`, muted, chatID)
+	if err != nil {
+		return err
+	}
+	updated, err := result.RowsAffected()
+	if err == nil && updated == 0 {
+		return sql.ErrNoRows
+	}
+	return err
+}
+
+type messageNotification struct {
+	ChatName    string `json:"chatName"`
+	Text        string `json:"text"`
+	UnreadCount int    `json:"unreadCount"`
+}
+
+func (s *UserDataStore) GetMessageNotification(ctx context.Context, chatID, messageID string) (messageNotification, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	var notification messageNotification
+	err := s.db.QueryRowContext(ctx, `
+		SELECT COALESCE(NULLIF(c.name, ''), NULLIF(contact.name, ''), NULLIF(contact.push_name, ''), c.jid),
+		       COALESCE(m.text, ''), c.unread_count
+		FROM chats c
+		JOIN messages m ON m.chat_jid = c.jid AND m.id = ?
+		LEFT JOIN contacts contact ON contact.jid = c.jid
+		WHERE c.jid = ? AND c.jid <> ? AND c.is_muted = 0 AND m.is_from_me = 0 AND m.status <> 'read'
+	`, messageID, chatID, types.StatusBroadcastJID.String()).Scan(
+		&notification.ChatName, &notification.Text, &notification.UnreadCount,
+	)
+	return notification, err
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -103,6 +104,12 @@ func traceRoute(path string) string {
 		if strings.HasSuffix(suffix, "/read") {
 			return "/api/chats/:id/read"
 		}
+		if strings.HasSuffix(suffix, "/mute") {
+			return "/api/chats/:id/mute"
+		}
+		if strings.HasSuffix(suffix, "/notification") {
+			return "/api/chats/:id/notification"
+		}
 		return "/api/chats/:id/messages"
 	case strings.HasPrefix(path, "/api/avatars/"):
 		return "/api/avatars/:id"
@@ -169,6 +176,20 @@ func handleMessages(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			handleSendMessage(w, r, chatID)
+			return
+		case "mute":
+			if r.Method != http.MethodPost {
+				methodNotAllowed(w, http.MethodPost)
+				return
+			}
+			handleChatMute(w, r, chatID)
+			return
+		case "notification":
+			if r.Method != http.MethodGet {
+				methodNotAllowed(w, http.MethodGet)
+				return
+			}
+			handleMessageNotification(w, r, chatID)
 			return
 		case "read":
 			if r.Method != http.MethodPost {
@@ -570,4 +591,41 @@ func handleContacts(w http.ResponseWriter, r *http.Request) {
 	}
 	json.NewEncoder(w).Encode(contacts)
 	log.Printf("[http] GET /api/contacts -> %d contacts", len(contacts))
+}
+
+func handleChatMute(w http.ResponseWriter, r *http.Request, chatID string) {
+	var body struct {
+		Muted *bool `json:"muted"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Muted == nil {
+		writeJSONError(w, "muted must be a boolean", http.StatusBadRequest)
+		return
+	}
+	switch err := store.SetChatMuted(r.Context(), chatID, *body.Muted); {
+	case errors.Is(err, sql.ErrNoRows):
+		http.NotFound(w, r)
+	case err != nil:
+		writeJSONError(w, "failed to update chat mute", http.StatusInternalServerError)
+	default:
+		publishRealtime(RealtimeEvent{Type: "chat", ChatID: chatID})
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+func handleMessageNotification(w http.ResponseWriter, r *http.Request, chatID string) {
+	messageID := r.URL.Query().Get("messageId")
+	if messageID == "" {
+		writeJSONError(w, "messageId is required", http.StatusBadRequest)
+		return
+	}
+	notification, err := store.GetMessageNotification(r.Context(), chatID, messageID)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		w.WriteHeader(http.StatusNoContent)
+	case err != nil:
+		writeJSONError(w, "failed to fetch message notification", http.StatusInternalServerError)
+	default:
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(notification)
+	}
 }

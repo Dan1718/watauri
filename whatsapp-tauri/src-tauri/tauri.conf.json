@@ -7,7 +7,7 @@
     "beforeDevCommand": "bun run build:backend && bun run dev:tauri",
     "devUrl": "http://localhost:1420",
     "beforeBuildCommand": "bun run build:backend && bun run build",
-    "frontendDist": "../out"
+    "frontendDist": "../.next-build"
   },
   "app": {
     "windows": [

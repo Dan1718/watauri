@@ -4,7 +4,7 @@
 
 `bun run dev:app` from `whatsapp-tauri` runs the development sidecar in
 `~/.local/share/watauri-dev`. The directory holds `wa-session.db`,
-`userdata.db`, and `avatars/`. Pair once and then close and relaunch the app
+`userdata.db`, and `avatars/`. Pair once and then quit from the tray and relaunch the app
 from other worktrees to reuse the linked device and cached data. Release builds
 keep their existing sidecar working directory.
 
@@ -537,6 +537,14 @@ Downloads a media blob (received or sent).
 
 ## Real-time Events (SSE)
 
+### `POST /api/chats/{chatId}/mute`
+
+Persist the local mute setting for an existing chat. The JSON body is `{"muted":true}` or `{"muted":false}`. A successful update returns HTTP 204 and publishes a chat invalidation. The chat list returns the stored value as `isMuted`. An unknown chat returns HTTP 404.
+
+### `GET /api/chats/{chatId}/notification?messageId={messageId}`
+
+Resolve the exact incoming message identified by a live event. The JSON response contains `chatName`, `text`, and `unreadCount`. The endpoint returns HTTP 204 for muted chats, read or outgoing messages, status broadcasts, and unknown messages. The Tauri process consumes this endpoint directly and keeps its event-stream subscription while the frontend window is closed.
+
 ### `GET /api/events`
 
 Server-Sent Events stream. Notifications identify changed data; clients refetch through the existing SQLite-backed endpoints.
@@ -565,9 +573,10 @@ data: {"type":"resync"}
 ```
 
 **Behavior**:
+- A newly stored live incoming message includes `"incoming":true` and is delivered immediately during history sync. Replayed messages do not publish another event.
 - Sends a keep-alive comment every 20 seconds; disconnected clients are removed.
 - History-sync progress events are sent immediately. A new connection receives the latest progress for each active sync so its progress indicator can recover after reconnecting.
-- While one or more history syncs are active, `message`, `receipt`, `chat`, `contact`, and `resync` invalidations are coalesced into a single global `resync` at most once per minute. When the final active sync completes, any pending invalidation is flushed immediately; subsequent invalidations publish normally.
+- While one or more history syncs are active, other `message`, `receipt`, `chat`, `contact`, and `resync` invalidations are coalesced into a single global `resync` at most once per minute. When the final active sync completes, any pending invalidation is flushed immediately; subsequent invalidations publish normally.
 - The frontend shows the active history-sync progress in a top-of-window progress bar. Progress is removed when that sync reports 100%.
 - The initial message invalidation emitted for a text send includes `clientSendId` when the request supplied one, allowing the sender to reconcile its optimistic row with the persisted message ID.
 - EventSource reconnects automatically. On each connection/reconnection, the frontend refreshes current state through existing APIs.

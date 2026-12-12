@@ -1,5 +1,29 @@
 # Backend API Reference
 
+## Shared development data
+
+`bun run dev:app` from `whatsapp-tauri` runs the development sidecar in
+`~/.local/share/watauri-dev`. The directory holds `wa-session.db`,
+`userdata.db`, and `avatars/`. Pair once and then close and relaunch the app
+from other worktrees to reuse the linked device and cached data. Release builds
+keep their existing sidecar working directory.
+
+To import existing development data, stop the source and destination backends
+first. If the shared directory has no data yet, copy the session database, user
+database, any SQLite WAL files, and the avatar directory from the same worktree's
+`whatsapp-tauri/src-tauri` directory. If WhatsApp has revoked the saved session,
+pair again in the shared directory.
+
+To keep a backend running while switching desktop frontends, build it with
+`bun run build:backend` from the chosen worktree's `whatsapp-tauri` directory.
+Then run that worktree's `src-go/backend` binary by absolute path with
+`~/.local/share/watauri-dev` as its working directory. Launch the desktop
+frontend with `WATAURI_DEV_BACKEND=external bun run dev:app`. Stop the running
+backend before switching backend builds. The backend claims port 8090 before
+opening its databases, so a second launch on that port exits before starting
+another WhatsApp connection.
+
+
 Base URL: `http://127.0.0.1:8090` for local clients. **Current implementation caveat:** the server actually binds to `:8090` (all interfaces). Middleware sets `Access-Control-Allow-Origin: *`, allows `Content-Type`, and advertises `GET, POST, OPTIONS`; this permissive configuration is a known security issue. This document distinguishes implemented routes from proposed API contracts.
 
 ## Logging

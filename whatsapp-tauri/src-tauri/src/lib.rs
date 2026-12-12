@@ -1,3 +1,5 @@
+#[cfg(debug_assertions)]
+use tauri::Manager;
 use tauri_plugin_shell::ShellExt;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -7,6 +9,15 @@ pub fn run() {
         .plugin(tauri_plugin_shell::init())
         .setup(|app| {
             let sidecar = app.shell().sidecar("backend").unwrap();
+            #[cfg(debug_assertions)]
+            let sidecar = {
+                if std::env::var("WATAURI_DEV_BACKEND").as_deref() == Ok("external") {
+                    return Ok(());
+                }
+                let data_dir = app.path().home_dir()?.join(".local/share/watauri-dev");
+                std::fs::create_dir_all(&data_dir)?;
+                sidecar.current_dir(data_dir)
+            };
             let (mut rx, _child) = sidecar.spawn().expect("Failed to spawn sidecar");
             tauri::async_runtime::spawn(async move {
                 use tauri_plugin_shell::process::CommandEvent;

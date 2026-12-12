@@ -2,6 +2,7 @@ package main
 
 import (
 	"log"
+	"net"
 	"net/http"
 	"time"
 )
@@ -15,7 +16,11 @@ func main() {
 	enableLogWriteTiming()
 	log.Println("[main] Starting WhatsApp Tauri backend...")
 
-	var err error
+	// Claim the port before opening the databases or connecting a WhatsApp session.
+	listener, err := net.Listen("tcp", ":8090")
+	if err != nil {
+		log.Fatalf("[main] Failed to bind backend: %v", err)
+	}
 
 	log.Println("[main] Initializing user data store...")
 	store, err = newUserDataStore()
@@ -46,5 +51,5 @@ func main() {
 	log.Println("[main] Registered 11 HTTP handlers")
 
 	log.Printf("[main] Listening on :8090 at %s", time.Now().Format(time.RFC3339))
-	log.Fatal(http.ListenAndServe(":8090", nil))
+	log.Fatal(http.Serve(listener, nil))
 }

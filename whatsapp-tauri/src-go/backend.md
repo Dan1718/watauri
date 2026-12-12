@@ -287,7 +287,7 @@ Unknown chat IDs currently return an empty message page (`200`), not `404`.
 
 ### `POST /api/chats/:id/send`
 
-Sends and persists a text message to a chat. Attachment sending is not implemented.
+Sends and persists a text message or a single attachment to a chat.
 
 **Request**
 ```json
@@ -314,7 +314,9 @@ Sends and persists a text message to a chat. Attachment sending is not implement
 }
 ```
 
-**Response `400`** — empty text.
+For an attachment, include the token from `POST /api/media/upload` as `mediaId`. The optional `text` is a caption for images, videos, and documents. Audio attachments have no caption. The response includes `mediaType` and, when retrievable, `attachmentName`.
+
+**Response `400`** — invalid text or an audio attachment with a caption. Text-only sends require non-empty text. A missing, expired, or already claimed upload token returns `404`.
 
 **Response `503`** — WhatsApp client unavailable. Invalid chat IDs return `400` and send failures return `502`.
 
@@ -502,38 +504,17 @@ Returns the authenticated user's own JID and push name when available.
 
 ### `POST /api/media/upload`
 
-Uploads a file to be sent as a message attachment.
+Stages one non-empty file up to 32 MiB for sending. The request is `multipart/form-data` with a `file` part. The response is `201` with a single-use `id`.
 
-**Request**: `multipart/form-data`
-| Field | Type |
-|-------|------|
-| `file` | binary |
-| `caption` | string (optional) |
-
-**Response `201`**
-```json
-{
-  "id": "media-002",
-  "url": "/api/media/media-002"
-}
-```
-
-**Behavior**:
-- Frontend uses Tauri file dialog, reads file, sends to this endpoint.
-- Go sidecar buffers to a temp directory.
-- Actual send is triggered by `POST /api/chats/:id/send` with `mediaId` field.
-
-**Status**: Not implemented; proposed contract only.
+The send endpoint claims the token and uploads the staged file to WhatsApp using the corresponding media category. The sidecar removes the temporary file after the send attempt. Unclaimed tokens expire after ten minutes. After a failed send, the desktop composer retains the file selection so the user can stage it again.
 
 ---
 
-### `GET /api/media/:id`
+### `GET /api/media/{messageId}?chatId={chatId}`
 
-Downloads a media blob (received or sent).
+Retrieves a sent or received attachment from WhatsApp using the message ID and chat ID. The local desktop client uses this endpoint after the user picks a destination. Success returns a binary response with an attachment filename.
 
-**Response `200`** — binary with `Content-Type` header.
-
-**Status**: Not implemented; proposed contract only.
+Live messages, history sync, and outgoing sends retain the WhatsApp download reference in SQLite alongside the message. Message pages expose the filename as `attachmentName` when the reference is present. Earlier records that only stored `mediaType` appear as unavailable. View-once and disappearing media are excluded from downloads. If WhatsApp no longer has a stored file or the transfer fails, the endpoint returns `502` and the desktop client shows the error.
 
 ---
 
@@ -752,7 +733,7 @@ These are common statuses, not an exhaustive mapping. For example, invalid curso
 
 1. **Phase 3** — SQLite schema, event persistence, real chat/message queries, and SSE invalidations are implemented in part. History sync is partial.
 
-2. **Phase 4** — Text sending and read receipts are implemented. Typing, archive/star, and media upload/download are not implemented.
+2. **Phase 4** — Text sending and read receipts are implemented. Attachment upload and on-demand download are implemented. Typing and archive/star are pending.
 
 3. **Phase 5** — FTS5 storage/query code exists, but there is no search HTTP endpoint; custom groups and bulk actions are not implemented.
 

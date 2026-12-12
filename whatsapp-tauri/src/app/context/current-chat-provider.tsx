@@ -71,6 +71,8 @@ function toMessage(message: BackendMessage, fallbackContactId: string): Message 
     unread: message.unread,
     pending: message.status === "pending",
     mediaType: message.mediaType,
+    attachmentName: message.attachmentName,
+    chatJid: message.chatJid,
     mentionedJids: message.mentionedJids ?? [],
   };
 }
@@ -88,7 +90,7 @@ function sameMessage(a: Message, b: Message) {
     a.timestamp === b.timestamp && a.isSentFromUser === b.isSentFromUser &&
     a.read === b.read && a.unread === b.unread && a.sent === b.sent && a.delivered === b.delivered &&
     a.pending === b.pending &&
-    a.mediaType === b.mediaType &&
+    a.mediaType === b.mediaType && a.attachmentName === b.attachmentName && a.chatJid === b.chatJid &&
     a.mentionedJids?.length === b.mentionedJids?.length &&
     (a.mentionedJids ?? []).every((jid, index) => jid === b.mentionedJids?.[index]) &&
     (a.reactions === b.reactions || Boolean(a.reactions && b.reactions &&

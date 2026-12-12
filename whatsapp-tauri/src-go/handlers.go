@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
@@ -11,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"go.mau.fi/whatsmeow"
 )
 
 const (
@@ -111,6 +114,8 @@ func traceRoute(path string) string {
 			return "/api/chats/:id/notification"
 		}
 		return "/api/chats/:id/messages"
+	case path == "/api/media/upload":
+		return "/api/media/upload"
 	case strings.HasPrefix(path, "/api/avatars/"):
 		return "/api/avatars/:id"
 	default:
@@ -419,6 +424,7 @@ func afterTimeMessageCursor(message Message) *string {
 
 func handleSendMessage(w http.ResponseWriter, r *http.Request, chatID string) {
 	var body struct {
+		MediaID      string `json:"mediaId"`
 		Text         string `json:"text"`
 		ClientSendID string `json:"clientSendId"`
 	}
@@ -433,7 +439,7 @@ func handleSendMessage(w http.ResponseWriter, r *http.Request, chatID string) {
 		writeJSONError(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
-	if strings.TrimSpace(body.Text) == "" || len([]byte(body.Text)) > maxMessageTextBytes {
+	if (body.MediaID == "" && strings.TrimSpace(body.Text) == "") || len([]byte(body.Text)) > maxMessageTextBytes {
 		writeJSONError(w, "text must be between 1 and 4096 bytes", http.StatusBadRequest)
 		return
 	}
@@ -445,7 +451,25 @@ func handleSendMessage(w http.ResponseWriter, r *http.Request, chatID string) {
 		writeJSONError(w, "WhatsApp is unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	message, err := wa.SendText(r.Context(), chatID, body.Text, body.ClientSendID)
+	var message Message
+	var err error
+	if body.MediaID == "" {
+		message, err = wa.SendText(r.Context(), chatID, body.Text, body.ClientSendID)
+	} else {
+		attachment := takeAttachment(body.MediaID)
+		if attachment == nil {
+			writeJSONError(w, "staged attachment is unavailable", http.StatusNotFound)
+			return
+		}
+		defer attachment.close()
+		if attachment.mediaKind() == whatsmeow.MediaAudio && strings.TrimSpace(body.Text) != "" {
+			writeJSONError(w, "audio attachments cannot have captions. Clear the caption and try again.", http.StatusBadRequest)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+		defer cancel()
+		message, err = wa.sendOutgoing(ctx, chatID, body.Text, body.ClientSendID, attachment)
+	}
 	if err != nil {
 		log.Printf("[http] POST /api/chats/%s/send error: %v", chatID, err)
 		switch {

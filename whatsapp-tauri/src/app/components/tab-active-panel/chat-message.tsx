@@ -1,3 +1,5 @@
+import { useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { isUnreadInbound } from "../../read-marking/read-batches";
 import { Message } from "@/app/context/chats-provider";
 import { formatTime } from "@/app/utils";
@@ -65,6 +67,44 @@ function getContactColor(contactId: string) {
   return senderColors[hash % senderColors.length];
 }
 
+function AttachmentDownload({ chatJid, id, filename, mediaType }: {
+  chatJid?: string;
+  id: string;
+  filename?: string;
+  mediaType: string;
+}) {
+  const [isDownloading, setIsDownloading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  if (!filename || !chatJid) {
+    return <p className="text-sm text-white/70">{mediaType} attachment unavailable</p>;
+  }
+  const save = async () => {
+    setIsDownloading(true);
+    setError(null);
+    try {
+      await invoke("save_attachment", { chatId: chatJid, messageId: id, filename });
+    } catch (error) {
+      setError(typeof error === "string" ? error : "Could not save attachment. Try again.");
+    } finally {
+      setIsDownloading(false);
+    }
+  };
+
+  return (
+    <div className="mb-1 min-w-0">
+      <button type="button" disabled={isDownloading} onClick={() => void save()}
+        className="flex max-w-full items-center gap-2 rounded px-1 py-1 text-sm text-white hover:bg-white/10 disabled:opacity-70"
+        aria-label={`Download ${filename}`}>
+        <span aria-hidden="true" className="material-symbols-outlined !text-[18px]">download</span>
+        <span className="truncate" title={filename}>{filename}</span>
+      </button>
+      {isDownloading ? <p role="status" className="text-xs text-white/70">Downloading…</p> : null}
+      {error ? <p role="alert" className="text-xs text-red-300">{error}</p> : null}
+    </div>
+  );
+}
+
 export default function ChatMessage({
   message,
   isGroup,
@@ -98,6 +138,10 @@ export default function ChatMessage({
         <p className={`mb-1 text-xs font-semibold ${getContactColor(message.contactId)}`}>
           {senderName}
         </p>
+      ) : null}
+      {message.mediaType ? (
+        <AttachmentDownload key={message.id} chatJid={message.chatJid} id={message.id}
+          filename={message.attachmentName} mediaType={message.mediaType} />
       ) : null}
       <div className="flex min-w-0 max-w-full items-end justify-between gap-2">
         <p className="min-w-0 whitespace-pre-wrap break-words text-sm text-white">

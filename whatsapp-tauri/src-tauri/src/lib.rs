@@ -1,4 +1,7 @@
 #[cfg(desktop)]
+mod attachments;
+
+#[cfg(desktop)]
 mod desktop_notifications;
 
 use std::sync::Mutex;
@@ -76,11 +79,14 @@ pub fn run() {
         desktop_notifications::notification_preferences,
         desktop_notifications::set_notification_preferences,
         desktop_notifications::take_notification_chat,
+        attachments::save_attachment,
     ]);
 
     builder
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_fs::init())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_shell::init())
         .setup(|app| {
             #[cfg(desktop)]

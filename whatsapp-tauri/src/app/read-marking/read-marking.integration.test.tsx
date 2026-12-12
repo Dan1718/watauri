@@ -8,6 +8,7 @@ import RealtimeProvider from "../context/realtime-provider";
 import { ContactsContext } from "../context/contacts-provider";
 import { ProfileContext } from "../context/profile-provider";
 import { TabContext } from "../context/tab-provider";
+import { useOpeningDivider } from "../hooks/use-opening-divider";
 import { useCurrentChat } from "../hooks/use-current-chat";
 import { useViewportReadMarking, useViewportScrollerRef } from "../hooks/use-viewport-read-marking";
 import { markBackendChatRead } from "../backend";
@@ -327,4 +328,28 @@ test("failed reads keep their optimistic marker, retry, and do not set errors on
   expect(requests).toHaveLength(3);
   await respond(2, 2);
   expect(current.messages[0].read).toBe(true);
+});
+
+test("the opening divider survives read updates and refreshes until the chat is reopened", async () => {
+  function Divider({ anchor }: { anchor?: string }) {
+    return <span>{useOpeningDivider(anchor)}</span>;
+  }
+
+  const container = document.createElement("div");
+  const view = createRoot(container);
+  async function render(visit: number, anchor?: string) {
+    await act(async () => view.render(<Divider key={visit} anchor={anchor} />));
+    return container.textContent;
+  }
+
+  try {
+    expect(await render(1)).toBe("");
+    expect(await render(1, "first")).toBe("first");
+    expect(await render(1, "later")).toBe("first");
+    expect(await render(1)).toBe("first");
+    expect(await render(2, "later")).toBe("later");
+    expect(await render(3)).toBe("");
+  } finally {
+    await act(async () => view.unmount());
+  }
 });

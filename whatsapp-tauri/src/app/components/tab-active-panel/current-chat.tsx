@@ -5,6 +5,7 @@ import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 import { Message } from "@/app/context/chats-provider";
 import { CurrentChatContacts } from "@/app/context/current-chat-provider";
 import { useViewportReadMarking, useViewportScrollerRef } from "@/app/hooks/use-viewport-read-marking";
+import { useOpeningDivider } from "@/app/hooks/use-opening-divider";
 import { useCurrentChat } from "@/app/hooks/use-current-chat";
 import { useChats } from "@/app/hooks/use-chats";
 import { useProfile } from "@/app/hooks/use-profile";
@@ -194,10 +195,14 @@ const MessageList = memo(function MessageList({
   const committedFirstItemIndex = useRef(INITIAL_ITEM_INDEX);
   const virtuosoRef = useRef<VirtuosoHandle>(null);
   let firstItemIndex = committedFirstItemIndex.current;
-  const unreadMarkerIndex = useMemo(() => messages.findIndex(isUnreadInbound), [messages]);
-  const oldestUnreadIndex = unreadAnchorMessageId
-    ? messageIndexes.get(unreadAnchorMessageId) ?? unreadMarkerIndex
-    : unreadMarkerIndex;
+  const firstUnreadIndex = useMemo(() => messages.findIndex(isUnreadInbound), [messages]);
+  const anchorIndex = unreadAnchorMessageId
+    ? messageIndexes.get(unreadAnchorMessageId) ?? firstUnreadIndex
+    : firstUnreadIndex;
+  const dividerId = useOpeningDivider(
+    !isLoading && openingUnreadCount > 0 ? messages[anchorIndex]?.id : undefined
+  );
+  const unreadMarkerIndex = dividerId ? messageIndexes.get(dividerId) ?? -1 : -1;
 
   if (previousMessages.current !== messages && previousMessages.current[0]) {
     const previousFirstIndex = messages.findIndex(
@@ -219,18 +224,18 @@ const MessageList = memo(function MessageList({
 
   useLayoutEffect(() => {
     if (openingPositioned || openingUnreadCount === 0 || messages.length === 0 || isLoading) return;
-    if (oldestUnreadIndex >= 0) {
-      virtuosoRef.current?.scrollToIndex({ index: oldestUnreadIndex, align: "center" });
+    if (unreadMarkerIndex >= 0) {
+      virtuosoRef.current?.scrollToIndex({ index: unreadMarkerIndex, align: "center" });
     }
     // Virtuoso can report the bottom while measuring its initial rows.
     // Wait for the actual anchor to mount before enabling read callbacks.
     let frame = 0;
     const settle = () => {
       const scroller = scrollerRef.current;
-      const marker = oldestUnreadIndex === unreadMarkerIndex
+      const marker = unreadMarkerIndex >= 0
         ? scroller?.querySelector<HTMLElement>("[data-unread-marker='true']")
         : null;
-      if (oldestUnreadIndex >= 0 && oldestUnreadIndex === unreadMarkerIndex && !marker) {
+      if (unreadMarkerIndex >= 0 && !marker) {
         frame = requestAnimationFrame(settle);
         return;
       }
@@ -243,7 +248,7 @@ const MessageList = memo(function MessageList({
     };
     frame = requestAnimationFrame(settle);
     return () => cancelAnimationFrame(frame);
-  }, [isLoading, messages.length, oldestUnreadIndex, openingPositioned, openingUnreadCount, unreadMarkerIndex]);
+  }, [isLoading, messages.length, openingPositioned, openingUnreadCount, unreadMarkerIndex]);
 
   useEffect(() => {
     if (!isAtBottom || isLoading || (openingUnreadCount > 0 && !openingPositioned)) return;
@@ -294,8 +299,8 @@ const MessageList = memo(function MessageList({
         className="h-full w-full"
         data={messages}
         firstItemIndex={firstItemIndex}
-        initialTopMostItemIndex={oldestUnreadIndex >= 0
-          ? { index: oldestUnreadIndex, align: "center" }
+        initialTopMostItemIndex={unreadMarkerIndex >= 0
+          ? { index: unreadMarkerIndex, align: "center" }
           : Math.max(0, messages.length - 1)}
         alignToBottom
         followOutput={followingLatest && !hasNewerMessages ? "auto" : false}

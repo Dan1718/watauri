@@ -11,7 +11,7 @@ export default function TabActivePanel() {
 
   return (
     <div className="relative h-full w-full">
-      <section className={`absolute inset-0 bg-black/90 ${showChat ? "visible" : "invisible pointer-events-none"}`}>
+      <section id="active-chat-panel" tabIndex={-1} className={`absolute inset-0 outline-none bg-black/90 ${showChat ? "visible" : "invisible pointer-events-none"}`}>
         <MemoizedCurrentChat />
       </section>
       {!showChat ? (

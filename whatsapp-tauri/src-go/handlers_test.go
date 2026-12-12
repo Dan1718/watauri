@@ -783,3 +783,37 @@ func TestDesktopNotificationUsesExactMessageAndRespectsMute(t *testing.T) {
 	setMute("false", false)
 	getNotification("incoming", http.StatusOK)
 }
+
+func TestDesktopNotificationUsesSavedNameFromLinkedContact(t *testing.T) {
+	newTestStore(t)
+	const lid = "111@lid"
+	const phone = "123@s.whatsapp.net"
+	if err := store.UpsertJIDMapping(lid, phone); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertContact(User{ID: lid, PushName: "WhatsApp profile"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertContact(User{ID: phone, Name: "Saved contact"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.InsertMessage(Message{
+		ID: "incoming", ChatJID: lid, SenderID: lid, Text: "Hello",
+		Timestamp: "2026-07-21T10:01:00Z", Status: "received",
+	}, true); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := httptest.NewRecorder()
+	handleMessages(rec, httptest.NewRequest(http.MethodGet, "/api/chats/"+lid+"/notification?messageId=incoming", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("notification returned %d, want 200. Body: %s", rec.Code, rec.Body)
+	}
+	var notification messageNotification
+	if err := json.NewDecoder(rec.Body).Decode(&notification); err != nil {
+		t.Fatal(err)
+	}
+	if notification.ChatName != "Saved contact" {
+		t.Fatalf("notification chat name = %q, want Saved contact", notification.ChatName)
+	}
+}

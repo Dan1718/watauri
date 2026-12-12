@@ -545,6 +545,8 @@ Persist the local mute setting for an existing chat. The JSON body is `{"muted":
 
 Resolve the exact incoming message identified by a live event. The JSON response contains `chatName`, `text`, and `unreadCount`. The endpoint returns HTTP 204 for muted chats, read or outgoing messages, status broadcasts, and unknown messages. The Tauri process consumes this endpoint directly and keeps its event-stream subscription while the frontend window is closed.
 
+For direct chats, the notification title uses the same contact name resolution as the chat list, including linked phone and LID identities. A saved contact name takes precedence over a WhatsApp push name.
+
 ### `GET /api/events`
 
 Server-Sent Events stream. Notifications identify changed data; clients refetch through the existing SQLite-backed endpoints.

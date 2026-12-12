@@ -41,12 +41,12 @@ function Probe() {
   return null;
 }
 
-function Harness() {
+function Harness({ canUseWhatsApp }: { canUseWhatsApp: boolean }) {
   return (
     <TabContext.Provider value={{ selectedTab, selectTab: () => {}, topTabs: ["chats", "status"] }}>
       <ProfileContext.Provider value={{ profile: { id: "me", name: "Me", blueTickEnabled: true, readReceiptsEnabled: receipts, avatarUrl: "" }, isLoading: false, setReadReceiptsEnabled: () => {} }}>
         <ContactsContext.Provider value={{ contacts: [], dictionary: [], filteredContacts: [], search: "", error: null, isLoading: false, getContact: () => undefined, filterContacts: () => {}, setIsContactTyping: () => {} }}>
-          <RealtimeProvider><ChatsProvider><CurrentChatProvider><Probe /></CurrentChatProvider></ChatsProvider></RealtimeProvider>
+          <RealtimeProvider><ChatsProvider><CurrentChatProvider canUseWhatsApp={canUseWhatsApp}><Probe /></CurrentChatProvider></ChatsProvider></RealtimeProvider>
         </ContactsContext.Provider>
       </ProfileContext.Provider>
     </TabContext.Provider>
@@ -116,7 +116,9 @@ afterEach(async () => {
   }
 });
 
-async function render() { await act(async () => root.render(<Harness />)); }
+async function render(canUseWhatsApp = true) {
+  await act(async () => root.render(<Harness canUseWhatsApp={canUseWhatsApp} />));
+}
 async function open(chatId: string) {
   await act(async () => current.loadCurrentChat({ chatId, unreadCount: 3 }));
 }
@@ -126,6 +128,24 @@ async function mark(chatId: string, ids: string[]) {
 async function respond(index: number, unreadCount: number) {
   await act(async () => readResponses[index](Response.json({ unreadCount })));
 }
+
+test("cached browsing stays available offline and read marking resumes on reconnect", async () => {
+  await render(false);
+  await open("a");
+  expect(current.messages.map(({ id }) => id)).toEqual(["a-1", "a-2", "a-3"]);
+  expect(current.sendMessage("offline draft")).toBe(false);
+  await mark("a", ["a-1"]);
+  await act(async () => current.markEntireChatRead("a"));
+  expect(requests).toHaveLength(0);
+  expect(current.unreadCount).toBe(3);
+
+  await render(true);
+  expect(current.chatId).toBe("a");
+  await mark("a", ["a-1"]);
+  expect(requests).toEqual([{ chatId: "a", sendReceipt: true, messageIds: ["a-1"] }]);
+  await respond(0, 2);
+  expect(current.unreadCount).toBe(2);
+});
 
 test("opening never reads a chat; explicit reads honor privacy, deduplicate, and reconcile cache", async () => {
   await render();

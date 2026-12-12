@@ -1,7 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 
 const AuthenticatedShell = dynamic(() => import("./components/authenticated-shell"), {
   ssr: false,
@@ -13,6 +13,8 @@ const API_BASE = "http://localhost:8090";
 type AuthStatusResponse = {
   status: string;
   qr: string;
+  paired: boolean;
+  error: string;
 };
 
 async function getAuthStatus(): Promise<AuthStatusResponse> {
@@ -28,74 +30,59 @@ async function startAuth(): Promise<AuthStatusResponse> {
 }
 
 export default function Home() {
-  const [connected, setConnected] = useState(false);
-  const [qrCode, setQrCode] = useState<string | null>(null);
-  const [status, setStatus] = useState("connecting");
-  const pollingRef = useRef(false);
+  const [auth, setAuth] = useState<AuthStatusResponse | null>(null);
 
   useEffect(() => {
     let active = true;
-    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let timer: ReturnType<typeof setTimeout>;
+    let pairingRequested = false;
 
-    async function init() {
+    async function refresh() {
+      let delay = 2000;
       try {
-        const initial = await getAuthStatus();
+        const current = await getAuthStatus();
         if (!active) return;
-
-        if (initial.status === "connected") {
-          setConnected(true);
-          return;
-        }
-
-        if (initial.qr) setQrCode(initial.qr);
-
-        if (initial.status === "unauthenticated") {
+        if (current.paired) pairingRequested = false;
+        if (current.status === "unauthenticated" && !pairingRequested) {
           const started = await startAuth();
-          if (!active) return;
-          if (started.qr) setQrCode(started.qr);
-          setStatus(started.status);
+          pairingRequested = true;
+          if (active) setAuth(started);
         } else {
-          setStatus(initial.status);
+          setAuth(current);
         }
-
-        pollingRef.current = true;
       } catch {
-        if (!active) return;
-        setStatus("waiting for backend");
-        retryTimer = setTimeout(() => void init(), 1000);
+        delay = 1000;
+        if (active) {
+          setAuth((previous) => ({
+            paired: previous?.paired ?? false,
+            status: "waiting for backend",
+            qr: "",
+            error: "",
+          }));
+        }
+      } finally {
+        if (active) timer = setTimeout(() => void refresh(), delay);
       }
     }
 
-    void init();
-
-    const interval = setInterval(async () => {
-      if (!active || !pollingRef.current) return;
-      try {
-        const result = await getAuthStatus();
-        if (!active) return;
-        if (result.qr) setQrCode(result.qr);
-        setStatus(result.status);
-        if (result.status === "connected") {
-          pollingRef.current = false;
-          setConnected(true);
-        }
-      } catch {
-        setStatus("waiting for backend");
-      }
-    }, 2000);
-
+    void refresh();
     return () => {
       active = false;
-      if (retryTimer) clearTimeout(retryTimer);
-      clearInterval(interval);
+      clearTimeout(timer);
     };
   }, []);
 
-  if (!connected) {
-    return <LoginScreen qrCode={qrCode} status={status} />;
+  if (!auth) {
+    return <main className="grid h-full place-items-center bg-[#141414] text-white" role="status">Starting WaTauri…</main>;
+  }
+  if (!auth.paired && auth.error) {
+    return <main className="grid h-full place-items-center bg-[#141414] px-6 text-center text-white" role="status">{auth.error}</main>;
+  }
+  if (!auth.paired) {
+    return <LoginScreen qrCode={auth.qr || null} status={auth.error || auth.status} />;
   }
 
-  return <AuthenticatedShell />;
+  return <AuthenticatedShell connectionStatus={auth.status} />;
 }
 
 function LoginScreen({ qrCode, status }: { qrCode: string | null; status: string }) {

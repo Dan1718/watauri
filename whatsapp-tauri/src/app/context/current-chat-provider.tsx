@@ -46,6 +46,7 @@ export type CurrentChatData = {
 export type CurrentChat = CurrentChatData & {
   loadCurrentChat: (chat: Partial<CurrentChatData>) => void;
   sendMessage: (text: string) => boolean;
+  canUseWhatsApp: boolean;
   loadOlderMessages: () => Promise<void>;
   loadNewerMessages?: () => Promise<void>;
   markVisibleMessagesRead: (chatId: string, ids: string[]) => void;
@@ -147,7 +148,7 @@ function sameContact(a: Contact | undefined | null, b: Contact | undefined | nul
     a.isSaved === b.isSaved && a.typing === b.typing);
 }
 
-export default function CurrentChatProvider({ children }: PropsWithChildren) {
+export default function CurrentChatProvider({ children, canUseWhatsApp = true }: PropsWithChildren<{ canUseWhatsApp?: boolean }>) {
   const [currentChat, setCurrentChat] = useState<CurrentChatData>({
     chatId: null,
     contact: null,
@@ -171,8 +172,8 @@ export default function CurrentChatProvider({ children }: PropsWithChildren) {
   const [readBatches] = useState(() => new ReadBatches());
   const activeChatIdRef = useRef<string | null>(null);
   const selectionVersionRef = useRef(0);
-  const readSettingsRef = useRef({ pollingActive, readReceiptsEnabled });
-  readSettingsRef.current = { pollingActive, readReceiptsEnabled };
+  const readSettingsRef = useRef({ pollingActive: pollingActive && canUseWhatsApp, readReceiptsEnabled });
+  readSettingsRef.current = { pollingActive: pollingActive && canUseWhatsApp, readReceiptsEnabled };
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -528,7 +529,7 @@ export default function CurrentChatProvider({ children }: PropsWithChildren) {
   const sendMessage = useCallback((text: string) => {
     const trimmedText = text.trim();
     const chatId = currentChatRef.current.chatId;
-    if (!chatId || !trimmedText) return false;
+    if (!canUseWhatsApp || !chatId || !trimmedText) return false;
 
     const chat = chatsRef.current.find((item: Chat) => item.id === chatId);
     const fallbackContactId = typeof chat?.contactId === "string" ? chat.contactId : chatId;
@@ -594,11 +595,11 @@ export default function CurrentChatProvider({ children }: PropsWithChildren) {
       } : prev);
     });
     return true;
-  }, []);
+  }, [canUseWhatsApp]);
 
   const value = useMemo(
-    () => ({ ...currentChat, loadCurrentChat, sendMessage, loadOlderMessages, loadNewerMessages, markVisibleMessagesRead, markEntireChatRead }),
-    [currentChat, loadCurrentChat, sendMessage, loadOlderMessages, loadNewerMessages, markVisibleMessagesRead, markEntireChatRead]
+    () => ({ ...currentChat, canUseWhatsApp, loadCurrentChat, sendMessage, loadOlderMessages, loadNewerMessages, markVisibleMessagesRead, markEntireChatRead }),
+    [currentChat, canUseWhatsApp, loadCurrentChat, sendMessage, loadOlderMessages, loadNewerMessages, markVisibleMessagesRead, markEntireChatRead]
   );
 
   return (

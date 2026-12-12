@@ -90,12 +90,13 @@ Returns server status. Used by the title bar badge and frontend connectivity che
 
 ### `GET /api/auth/status`
 
-Returns current authentication state and any available QR code.
+Returns local account availability, the WhatsApp connection state, and any available QR code.
 
 **Response `200`**
 ```json
 {
-  "status": "unauthenticated",
+  "status": "reconnecting",
+  "paired": true,
   "qr": "",
   "error": ""
 }
@@ -103,18 +104,17 @@ Returns current authentication state and any available QR code.
 
 | Field | Values |
 |-------|--------|
-| `status` | `"unauthenticated"`, `"connecting"`, `"connected"`, `"client_outdated"` |
+| `status` | `"unauthenticated"`, `"connecting"` (QR pairing), `"reconnecting"`, `"offline"`, `"connected"`, `"client_outdated"`, `"cache_unavailable"`, `"session_ended"` |
+| `paired` | Whether the device has a linked session whose account can use the local cache |
 | `qr` | base64 PNG data URL (`data:image/png;base64,...`) or empty string |
-| `error` | explanatory message when authentication failed due to an outdated client; otherwise empty string |
+| `error` | Explanatory message for an outdated client, unavailable cache, or ended session |
 
-**Behavior**:
-- If status is `"connected"`, frontend should immediately transition to chat view.
-- During pairing, status may be `"connecting"` with an empty `qr` while the initial QR is being prepared; this phase times out after 30 seconds.
-- Pairing failures, QR-channel errors/closure, and QR expiry clear the QR and return status to `"unauthenticated"`, allowing the frontend to retry.
-- At startup, the backend fetches the current WhatsApp Web client version before creating the whatsmeow client. If the fetch fails, whatsmeow's built-in version is used.
-- `ClientOutdated` (`err-client-outdated`) sets status to `"client_outdated"`, clears the QR, and returns an explanatory `error`. Restart the backend to retry fetching the current version; resetting the saved session does not resolve this error.
-- Once a QR is received, the 30-second initial-QR timeout no longer applies; WhatsApp's QR-channel terminal events determine the outcome.
-- Called on login screen mount and every 2s during polling.
+- A verified stored session can browse cached chats and paginated messages as soon as the local API starts. Version lookup, connection, and history sync run in the background. The backend falls back to the built-in client version when lookup fails.
+- While paired and offline, the chat and message GET endpoints keep serving SQLite data. Send and read-marking requests return `503` until WhatsApp connects. Realtime and history updates refresh the same local data when available. History inserts preserve existing message IDs and leave the current preview intact for equal or older timestamps.
+- Logout, reset, and revocation remove access to the cache and return `session_ended` for the current process. Restart WaTauri to create a new pairing session. Account-scoped API requests return `401` until a session is verified. The cache records its owning account and can be reopened by that account. A legacy cache with an existing session adopts that session's account on upgrade.
+- A populated legacy cache without a saved session has no verifiable owner. A mismatched account or an unverifiable cache returns `cache_unavailable`. Use a separate backend data directory to pair a different account and keep the previous cache on disk.
+- Pairing starts only in `unauthenticated`. The initial QR preparation times out after 30 seconds. Once a QR is available, WhatsApp's QR-channel terminal events determine the outcome. Pairing errors clear the QR and allow a retry.
+- `client_outdated` clears the QR. Restart the backend to retry version lookup. The frontend polls auth status about every two seconds while open.
 
 **Status**: Implemented (`GET`; method validation is not enforced on this route)
 
@@ -153,7 +153,7 @@ Disconnects the client and asks whatsmeow to revoke the device session. The hand
 
 **Behavior**:
 - Calls whatsmeow `client.Logout()` to revoke the device session.
-- Resets `wa.qrCode` and `wa.status`.
+- Clears the QR code and marks the session ended after a successful logout.
 
 **Status**: Implemented (`POST`)
 
@@ -168,8 +168,7 @@ Development convenience endpoint. Disconnects and deletes the stored whatsmeow d
 **Behavior**:
 - Calls `Disconnect()`
 - Deletes the stored device data through whatsmeow (the handler does not directly remove the database file)
-- Resets `wa.status = "unauthenticated"`, `wa.qrCode = ""`
-- Useful during development to start fresh without scanning again
+- Marks the session ended and closes access to the cached account. Restart and scan a QR code to pair again.
 
 **Status**: Implemented (`POST`; development reset)
 

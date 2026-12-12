@@ -36,7 +36,8 @@ type WAManager struct {
 	client            *whatsmeow.Client
 	historyWrites     historyWritePriority
 	outgoing          outgoingQueue
-	status            string // "unauthenticated" | "connecting" | "connected"
+	status            string
+	paired            bool
 	authError         string
 	qrCode            string // base64 PNG data URL of the current QR
 	store             *UserDataStore
@@ -75,6 +76,8 @@ type historySyncStats struct {
 const pairingQRTimeout = 30 * time.Second
 const latestWAVersionTimeout = 10 * time.Second
 
+const relinkError = "The WhatsApp session ended. Restart WaTauri to link a device again."
+
 const clientOutdatedError = "WhatsApp rejected the current client version. Restart the backend to fetch the latest version and try again."
 
 func newWAManager(store *UserDataStore) (*WAManager, error) {
@@ -102,39 +105,38 @@ func newWAManager(store *UserDataStore) (*WAManager, error) {
 	device.Platform = "Tauri"
 	log.Printf("[wa] Device platform set to %s", device.Platform)
 
-	versionCtx, cancelVersionFetch := context.WithTimeout(context.Background(), latestWAVersionTimeout)
-	version, err := whatsmeow.GetLatestVersion(versionCtx, nil)
-	cancelVersionFetch()
-	if err != nil {
-		log.Printf("[wa] GetLatestVersion failed, using built-in version: %v", err)
-	} else {
-		wastore.SetWAVersion(*version)
-		log.Printf("[wa] Updated WhatsApp Web version to %v", *version)
-	}
-
 	client := whatsmeow.NewClient(device, nil)
+	client.InitialAutoReconnect = true
 	wa := &WAManager{client: client, status: "unauthenticated", store: store, avatarSlots: make(chan struct{}, 4)}
+	if device.ID != nil {
+		wa.bindCache(device.ID.ToNonAD().String(), true)
+	} else if err := store.bindAccount("", false); err != nil {
+		return nil, fmt.Errorf("prepare cache ownership: %w", err)
+	}
 	syncTiming := os.Getenv("WATAURI_LOG_SYNC_TIMING") == "1"
 	history := newHistoryQueue(wa, syncTiming)
 	client.AddEventHandler(func(evt interface{}) {
 		eventCtx, finishEventTrace := traceStart(context.Background(), "whatsapp.event", map[string]any{"type": fmt.Sprintf("%T", evt)})
 		defer func() { finishEventTrace(nil) }()
+		switch evt.(type) {
+		case *events.PairSuccess, *events.Connected, *events.Disconnected, *events.ClientOutdated, *events.LoggedOut:
+		default:
+			if !wa.authSnapshot().Paired {
+				return
+			}
+		}
 		switch v := evt.(type) {
+		case *events.PairSuccess:
+			wa.bindCache(v.ID.ToNonAD().String(), false)
+			if client.IsLoggedIn() {
+				wa.onConnected(eventCtx)
+			}
 		case *events.Connected:
-			wa.mu.Lock()
-			wa.status = "connected"
-			wa.authError = ""
-			wa.qrCode = ""
-			wa.mu.Unlock()
-			log.Println("[wa] Connected to Whatsapp")
-			go func() {
-				wa.SyncGroups(eventCtx)
-				wa.SyncContacts(eventCtx)
-			}()
+			wa.onConnected(eventCtx)
 		case *events.Disconnected:
 			wa.mu.Lock()
-			if wa.status != "client_outdated" {
-				wa.status = "unauthenticated"
+			if wa.paired && wa.status != "client_outdated" {
+				wa.status = "offline"
 				wa.authError = ""
 			}
 			wa.qrCode = ""
@@ -230,22 +232,22 @@ func newWAManager(store *UserDataStore) (*WAManager, error) {
 				}
 			}
 		case *events.LoggedOut:
-			wa.mu.Lock()
-			wa.status = "unauthenticated"
-			wa.authError = ""
-			wa.qrCode = ""
-			wa.mu.Unlock()
+			wa.endSession()
 			log.Println("[wa] Logged out (session revoked)")
 		default:
 			log.Printf("[wa] Event: unhandled type=%T", evt)
 		}
 	})
 
-	if device.ID != nil {
-		wa.status = "connected"
+	if wa.paired {
 		log.Println("[wa] Auto-connecting with stored session...")
 		go func() {
-			if err := client.Connect(); err != nil {
+			if err := wa.connect(); err != nil {
+				wa.mu.Lock()
+				if wa.status == "reconnecting" {
+					wa.status = "offline"
+				}
+				wa.mu.Unlock()
 				log.Printf("[wa] Auto-connect error: %v", err)
 			}
 		}()
@@ -537,7 +539,7 @@ func (wa *WAManager) runPairingAttempt(attempt uint64) {
 			wa.failPairingAttempt(attempt, "WhatsApp client is unavailable")
 			return
 		}
-		connect = wa.client.Connect
+		connect = wa.connect
 	}
 
 	ch, err := getQRChannel(context.Background())
@@ -590,9 +592,7 @@ func (wa *WAManager) runPairingAttempt(attempt uint64) {
 					timeout = nil
 				}
 			case "success":
-				if wa.completePairingAttempt(attempt) {
-					go wa.SyncContacts(context.Background())
-				}
+				// PairSuccess binds the cache and clears the QR.
 				return
 			case "timeout":
 				wa.failPairingAttempt(attempt, "QR code expired before pairing succeeded")
@@ -621,23 +621,83 @@ func (wa *WAManager) runPairingAttempt(attempt uint64) {
 func (wa *WAManager) failPairingAttempt(attempt uint64, reason string) {
 	log.Printf("[wa] Pairing attempt %d failed: %s", attempt, reason)
 	wa.mu.Lock()
-	if wa.pairingAttempt == attempt && wa.status != "connected" && wa.status != "client_outdated" {
+	if wa.pairingAttempt == attempt && wa.status == "connecting" {
 		wa.status = "unauthenticated"
 		wa.qrCode = ""
 	}
 	wa.mu.Unlock()
 }
 
-func (wa *WAManager) completePairingAttempt(attempt uint64) bool {
+func (wa *WAManager) onConnected(ctx context.Context) {
 	wa.mu.Lock()
-	defer wa.mu.Unlock()
-	if wa.pairingAttempt != attempt {
-		return false
+	if !wa.paired || wa.status == "connected" {
+		wa.mu.Unlock()
+		return
 	}
 	wa.status = "connected"
 	wa.authError = ""
 	wa.qrCode = ""
-	return true
+	wa.mu.Unlock()
+
+	log.Println("[wa] Connected to WhatsApp")
+	publishRealtime(RealtimeEvent{Type: "resync"})
+	go func() {
+		wa.SyncGroups(ctx)
+		wa.SyncContacts(ctx)
+	}()
+}
+
+type authState struct {
+	Status string `json:"status"`
+	QR     string `json:"qr"`
+	Error  string `json:"error"`
+	Paired bool   `json:"paired"`
+}
+
+func (wa *WAManager) authSnapshot() authState {
+	wa.mu.RLock()
+	defer wa.mu.RUnlock()
+	return authState{Status: wa.status, QR: wa.qrCode, Error: wa.authError, Paired: wa.paired}
+}
+
+func (wa *WAManager) bindCache(account string, legacySession bool) {
+	wa.mu.Lock()
+	defer wa.mu.Unlock()
+	if !legacySession && wa.status != "connecting" {
+		return
+	}
+	err := wa.store.bindAccount(account, legacySession)
+	wa.qrCode = ""
+	if err != nil {
+		log.Printf("[wa] Cache ownership verification failed: %v", err)
+		wa.paired = false
+		wa.status = "cache_unavailable"
+		wa.authError = "This data directory contains a cache that cannot be verified for this account."
+		return
+	}
+	wa.paired = true
+	wa.status = "reconnecting"
+	wa.authError = ""
+}
+
+var fetchWAVersionOnce sync.Once
+
+func (wa *WAManager) connect() error {
+	fetchWAVersionOnce.Do(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), latestWAVersionTimeout)
+		defer cancel()
+		version, err := whatsmeow.GetLatestVersion(ctx, nil)
+		if err != nil {
+			log.Printf("[wa] GetLatestVersion failed, using built-in version: %v", err)
+			return
+		}
+		wastore.SetWAVersion(*version)
+	})
+	status := wa.GetStatus()
+	if status != "reconnecting" && status != "connecting" {
+		return context.Canceled
+	}
+	return wa.client.Connect()
 }
 
 func (wa *WAManager) GetStatus() string {
@@ -652,12 +712,6 @@ func (wa *WAManager) GetQR() string {
 	return wa.qrCode
 }
 
-func (wa *WAManager) GetAuthError() string {
-	wa.mu.RLock()
-	defer wa.mu.RUnlock()
-	return wa.authError
-}
-
 func (wa *WAManager) GetProfile() Profile {
 	wa.mu.RLock()
 	defer wa.mu.RUnlock()
@@ -670,6 +724,7 @@ func (wa *WAManager) GetProfile() Profile {
 	}
 	return profile
 }
+
 func (wa *WAManager) SyncContacts(ctx context.Context) {
 	ctx, finish := traceStart(ctx, "whatsapp.sync_contacts", nil)
 	defer func() { finish(nil) }()
@@ -1163,21 +1218,26 @@ func (wa *WAManager) MarkRead(ctx context.Context, chatID string, sendReceipt bo
 
 func (wa *WAManager) Disconnect() { wa.client.Disconnect() }
 
-func (wa *WAManager) Logout() error {
-	err := wa.client.Logout(context.Background())
+func (wa *WAManager) endSession() {
 	wa.mu.Lock()
-	wa.status = "unauthenticated"
+	defer wa.mu.Unlock()
+	wa.paired = false
+	wa.pairingAttempt++
+	wa.authError = relinkError
+	wa.status = "session_ended"
 	wa.qrCode = ""
-	wa.mu.Unlock()
-	return err
 }
 
-func (wa *WAManager) ResetSession() {
+func (wa *WAManager) Logout() error {
+	if err := wa.client.Logout(context.Background()); err != nil {
+		return err
+	}
+	wa.endSession()
+	return nil
+}
+
+func (wa *WAManager) ResetSession() error {
+	wa.endSession()
 	wa.client.Disconnect()
-	_ = wa.client.Store.Delete(context.Background())
-	wa.client.Store.ID = nil
-	wa.mu.Lock()
-	wa.status = "unauthenticated"
-	wa.qrCode = ""
-	wa.mu.Unlock()
+	return wa.client.Store.Delete(context.Background())
 }

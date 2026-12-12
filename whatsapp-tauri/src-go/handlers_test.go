@@ -817,3 +817,63 @@ func TestDesktopNotificationUsesSavedNameFromLinkedContact(t *testing.T) {
 		t.Fatalf("notification chat name = %q, want Saved contact", notification.ChatName)
 	}
 }
+
+func TestOfflineStartupServesVerifiedCacheAndPausesWrites(t *testing.T) {
+	newTestStore(t)
+	insertTestMessages(t, Message{ID: "cached", Timestamp: "2025-01-01T00:00:00Z", Text: "cached text"})
+	oldWA := wa
+	t.Cleanup(func() { wa = oldWA })
+	wa = &WAManager{store: store, status: "unauthenticated"}
+	wa.bindCache("123@s.whatsapp.net", true)
+
+	auth := httptest.NewRecorder()
+	handleAuthStatus(auth, httptest.NewRequest(http.MethodGet, "/api/auth/status", nil))
+	var state authState
+	if err := json.Unmarshal(auth.Body.Bytes(), &state); err != nil || !state.Paired || state.Status != "reconnecting" {
+		t.Fatalf("startup auth = %+v, err = %v", state, err)
+	}
+
+	for _, tc := range []struct {
+		method, path string
+		handler      http.HandlerFunc
+		want         int
+	}{
+		{"GET", "/api/chats", handleChats, 200},
+		{"GET", "/api/chats/c1", handleMessages, 200},
+		{"POST", "/api/chats/c1/read", handleMessages, 503},
+		{"POST", "/api/chats/c1/send", handleMessages, 503},
+	} {
+		result := httptest.NewRecorder()
+		requirePaired(tc.handler)(result, httptest.NewRequest(tc.method, tc.path, nil))
+		if result.Code != tc.want {
+			t.Errorf("%s %s returned %d, want %d", tc.method, tc.path, result.Code, tc.want)
+		}
+		if tc.method == "GET" && !strings.Contains(result.Body.String(), "cached text") {
+			t.Errorf("%s did not include the cached message: %s", tc.path, result.Body.String())
+		}
+	}
+
+	wa = &WAManager{store: store, status: "connecting"}
+	wa.bindCache("456@s.whatsapp.net", false)
+	if state := wa.authSnapshot(); state.Paired || state.Status != "cache_unavailable" {
+		t.Fatalf("mismatched auth = %+v", state)
+	}
+	result := httptest.NewRecorder()
+	requirePaired(handleChats)(result, httptest.NewRequest(http.MethodGet, "/api/chats", nil))
+	if result.Code != http.StatusUnauthorized || strings.Contains(result.Body.String(), "cached text") {
+		t.Fatalf("mismatched cache response = %d %s", result.Code, result.Body.String())
+	}
+}
+
+func TestUnpairedLegacyCacheRemainsUnverifiedOnRestart(t *testing.T) {
+	newTestStore(t)
+	insertTestMessages(t, Message{ID: "cached", Timestamp: "2025-01-01T00:00:00Z"})
+	if err := store.bindAccount("", false); err != nil {
+		t.Fatal(err)
+	}
+	for _, storedSession := range []bool{false, true} {
+		if err := store.bindAccount("123@s.whatsapp.net", storedSession); err == nil {
+			t.Fatalf("unverified cache accepted with stored session=%t", storedSession)
+		}
+	}
+}

@@ -21,7 +21,7 @@ type ResizeGeometry = {
 
 const CHAT_LIST_WIDTH_KEY = "chat-list-width";
 
-export default function AuthenticatedShell() {
+export default function AuthenticatedShell({ connectionStatus }: { connectionStatus: string }) {
   const chatListRef = useRef<HTMLDivElement>(null);
   const resizeRef = useRef<ResizeGeometry | null>(null);
 
@@ -64,10 +64,15 @@ export default function AuthenticatedShell() {
         <RealtimeProvider>
           <ContactsProvider>
             <ChatsProvider>
-              <CurrentChatProvider>
+              <CurrentChatProvider canUseWhatsApp={connectionStatus === "connected"}>
                 <NewChatProvider>
                   <NotificationChatRouter />
                   <HistorySyncProgress />
+                  {connectionStatus !== "connected" && (
+                    <p className="pointer-events-none fixed bottom-2 left-2 z-50 rounded bg-[#242626] px-2 py-1 text-xs text-white" role="status">
+                      {connectionStatus === "client_outdated" ? "WhatsApp update required" : "WhatsApp offline"}
+                    </p>
+                  )}
                   <section className="flex h-full w-full overflow-hidden">
                     <div className="h-full w-20 shrink-0">
                       <TabIcons />

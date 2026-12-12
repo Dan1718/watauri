@@ -134,8 +134,9 @@ func TestStartPairingFailuresRestoreUnauthenticatedState(t *testing.T) {
 }
 
 func TestStartPairingSuccessAndRetryAfterFailure(t *testing.T) {
+	newTestStore(t)
 	var starts atomic.Int32
-	wa := &WAManager{status: "unauthenticated"}
+	wa := &WAManager{status: "unauthenticated", store: store}
 	wa.pairingQRTimeout = time.Second
 	wa.getQRChannel = func(context.Context) (<-chan whatsmeow.QRChannelItem, error) {
 		if starts.Add(1) == 1 {
@@ -144,6 +145,7 @@ func TestStartPairingSuccessAndRetryAfterFailure(t *testing.T) {
 			return ch, nil
 		}
 		ch := make(chan whatsmeow.QRChannelItem, 1)
+		wa.bindCache("123@s.whatsapp.net", false)
 		ch <- whatsmeow.QRChannelItem{Event: "success"}
 		return ch, nil
 	}
@@ -156,7 +158,7 @@ func TestStartPairingSuccessAndRetryAfterFailure(t *testing.T) {
 		t.Fatalf("after first attempt status = %q, want unauthenticated", got)
 	}
 	wa.StartPairing()
-	waitForPairingStatus(t, wa, "connected")
+	waitForPairingStatus(t, wa, "reconnecting")
 	if got := starts.Load(); got != 2 {
 		t.Fatalf("pairing starts = %d, want 2", got)
 	}
@@ -171,12 +173,14 @@ func TestOldPairingFailureDoesNotOverwriteCurrentAttempt(t *testing.T) {
 }
 
 func TestPairingQRTimeoutOnlyAppliesUntilFirstQR(t *testing.T) {
+	newTestStore(t)
 	ch := make(chan whatsmeow.QRChannelItem, 2)
 	ch <- whatsmeow.QRChannelItem{Event: "err-scanned-without-multidevice"}
 	ch <- whatsmeow.QRChannelItem{Event: whatsmeow.QRChannelEventCode, Code: "pairing-code"}
 	wa := &WAManager{
 		status:           "unauthenticated",
 		pairingQRTimeout: 10 * time.Millisecond,
+		store:            store,
 		getQRChannel: func(context.Context) (<-chan whatsmeow.QRChannelItem, error) {
 			return ch, nil
 		},
@@ -189,8 +193,9 @@ func TestPairingQRTimeoutOnlyAppliesUntilFirstQR(t *testing.T) {
 	if got := wa.GetStatus(); got != "connecting" {
 		t.Fatalf("status after receiving QR = %q, want connecting", got)
 	}
+	wa.bindCache("123@s.whatsapp.net", false)
 	ch <- whatsmeow.QRChannelItem{Event: "success"}
-	waitForPairingStatus(t, wa, "connected")
+	waitForPairingStatus(t, wa, "reconnecting")
 }
 
 func waitForQR(t *testing.T, wa *WAManager) {

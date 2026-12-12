@@ -14,6 +14,7 @@ import { resolveMessageIdentity } from "@/app/utils/message-identity";
 import { normalizeJid, resolveContactDisplayName } from "@/app/utils";
 import Reaction from "../message/reaction";
 import ChatInfoPanel from "./chat-info-panel";
+import ComposerInput from "./composer-input";
 import ContactHeader from "./contact-header";
 import ChatMessage, { MentionTarget } from "./chat-message";
 import MessageReactions from "./message-reactions";
@@ -398,12 +399,7 @@ function Composer({
   const [isDrawerReady, setIsDrawerReady] = useState(false);
   const [isAttachmentDrawerOpen, setIsAttachmentDrawerOpen] = useState(false);
   const [isMediaDrawerOpen, setIsMediaDrawerOpen] = useState(false);
-  const inputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-
-  useLayoutEffect(() => {
-    if (recordingState === "idle") inputRef.current?.focus();
-  }, [chatId, recordingState]);
 
   useEffect(() => {
     if (recordingState !== "recording") return;
@@ -636,23 +632,7 @@ function Composer({
           </button>
         </div>
       ) : (
-        <div className="relative min-w-0 flex-1">
-          <input
-            ref={inputRef}
-            aria-label="Message"
-            className="h-11 w-full rounded-full bg-[#242626] py-3 pl-4 pr-12 text-sm text-white caret-green-400 outline-none placeholder:text-white/60"
-            placeholder="Type a message"
-            value={messageText}
-            onChange={(event) => setMessageText(event.target.value)}
-          />
-          <span
-            aria-hidden="true"
-            className="material-symbols-outlined absolute top-1/2 z-10 -translate-y-1/2 cursor-pointer !text-[24px] transition-colors"
-            style={{ right: 12, color: "#8a8a92", clipPath: "circle(50%)" }}
-            onMouseEnter={(event) => { event.currentTarget.style.color = "#00a884"; }}
-            onMouseLeave={(event) => { event.currentTarget.style.color = "#8a8a92"; }}
-          >mood</span>
-        </div>
+        <ComposerInput key={chatId} value={messageText} onChange={setMessageText} />
       )}
       <button
         type={hasText ? "submit" : "button"}

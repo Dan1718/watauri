@@ -9,6 +9,7 @@ import { useCurrentChat } from "@/app/hooks/use-current-chat";
 import { useChats } from "@/app/hooks/use-chats";
 import { useProfile } from "@/app/hooks/use-profile";
 import { useContacts } from "@/app/hooks/use-contacts";
+import { isUnreadInbound } from "@/app/read-marking/read-batches";
 import { resolveMessageIdentity } from "@/app/utils/message-identity";
 import { normalizeJid, resolveContactDisplayName } from "@/app/utils";
 import Reaction from "../message/reaction";
@@ -141,6 +142,8 @@ const MessageList = memo(function MessageList({
   isLoading,
   error,
   hasMoreMessages,
+  hasNewerMessages,
+  loadNewerMessages,
   loadOlderMessages,
   unreadCount,
   unreadAnchorMessageId,
@@ -157,6 +160,8 @@ const MessageList = memo(function MessageList({
   isLoading: boolean;
   error: string | null;
   hasMoreMessages: boolean;
+  hasNewerMessages?: boolean;
+  loadNewerMessages?: () => Promise<void>;
   loadOlderMessages: () => Promise<void>;
   unreadCount: number;
   unreadAnchorMessageId: string | null;
@@ -169,7 +174,11 @@ const MessageList = memo(function MessageList({
   const mentionIdentities = useMemo(() => Object.values(contacts ?? {}).filter((contact) => contact !== undefined), [contacts]);
   const resolveLegacyMention = useCallback((identifier: string) =>
     resolveMessageIdentity(identifier, mentionIdentities, getContact, true), [mentionIdentities, getContact]);
-  const setScroller = useViewportReadMarking(chatId, markVisibleMessagesRead);
+  const openingUnreadCount = useRef(unreadCount).current;
+  const [openingPositioned, setOpeningPositioned] = useState(false);
+  const setScroller = useViewportReadMarking(
+    chatId, markVisibleMessagesRead, !isLoading && (openingUnreadCount === 0 || openingPositioned),
+  );
   const scrollerRef = useRef<HTMLElement | null>(null);
   const handleScrollerRef = useViewportScrollerRef(setScroller, scrollerRef);
   const [activeReactionId, setActiveReactionId] = useState<string | null>(null);
@@ -180,30 +189,15 @@ const MessageList = memo(function MessageList({
     () => new Map(messages.map((message, index) => [message.id, index])),
     [messages]
   );
-  const incomingMessageIndexes = useMemo(
-    () => messages.flatMap((message, index) => message.isSentFromUser ? [] : [index]),
-    [messages]
-  );
   const previousMessages = useRef(messages);
+  const [followingLatest, setFollowingLatest] = useState(openingUnreadCount === 0);
   const committedFirstItemIndex = useRef(INITIAL_ITEM_INDEX);
-  const positionedAtUnread = useRef(false);
   const virtuosoRef = useRef<VirtuosoHandle>(null);
-  const handleAtBottomStateChange = useCallback((atBottom: boolean) => {
-    setIsAtBottom(atBottom);
-    if (atBottom && positionedAtUnread.current) markEntireChatRead(chatId);
-  }, [chatId, markEntireChatRead]);
   let firstItemIndex = committedFirstItemIndex.current;
-  // Keep the opening scroll target stable as viewport reads reduce the count.
-  const openingUnreadCount = useRef(unreadCount).current;
-  const anchoredUnreadIndex = unreadAnchorMessageId ? messageIndexes.get(unreadAnchorMessageId) ?? -1 : -1;
-  const oldestUnreadIndex = anchoredUnreadIndex >= 0
-    ? anchoredUnreadIndex
-    : openingUnreadCount > 0 && incomingMessageIndexes.length > 0
-    ? incomingMessageIndexes[Math.max(0, incomingMessageIndexes.length - openingUnreadCount)]
-    : -1;
-  const unreadMarkerIndex = unreadCount > 0 && incomingMessageIndexes.length > 0
-    ? incomingMessageIndexes[Math.max(0, incomingMessageIndexes.length - unreadCount)]
-    : -1;
+  const unreadMarkerIndex = useMemo(() => messages.findIndex(isUnreadInbound), [messages]);
+  const oldestUnreadIndex = unreadAnchorMessageId
+    ? messageIndexes.get(unreadAnchorMessageId) ?? unreadMarkerIndex
+    : unreadMarkerIndex;
 
   if (previousMessages.current !== messages && previousMessages.current[0]) {
     const previousFirstIndex = messages.findIndex(
@@ -224,27 +218,50 @@ const MessageList = memo(function MessageList({
   }, [scrollToBottomRequest]);
 
   useLayoutEffect(() => {
-    if (positionedAtUnread.current || openingUnreadCount === 0 || messages.length === 0 || isLoading) return;
-    if (!unreadAnchorMessageId && openingUnreadCount > incomingMessageIndexes.length && hasMoreMessages) {
-      void loadOlderMessages();
-      return;
+    if (openingPositioned || openingUnreadCount === 0 || messages.length === 0 || isLoading) return;
+    if (oldestUnreadIndex >= 0) {
+      virtuosoRef.current?.scrollToIndex({ index: oldestUnreadIndex, align: "center" });
     }
-
-    positionedAtUnread.current = true;
-    const anchorIndex = oldestUnreadIndex;
-    virtuosoRef.current?.scrollToIndex({
-      index: firstItemIndex + Math.max(0, anchorIndex),
-      align: "center",
-    });
-    requestAnimationFrame(() => requestAnimationFrame(() => {
+    // Virtuoso can report the bottom while measuring its initial rows.
+    // Wait for the actual anchor to mount before enabling read callbacks.
+    let frame = 0;
+    const settle = () => {
       const scroller = scrollerRef.current;
-      const marker = scroller?.querySelector<HTMLElement>("[data-unread-marker='true']");
-      if (!scroller || !marker) return;
-      const viewport = scroller.getBoundingClientRect();
-      const markerRect = marker.getBoundingClientRect();
-      scroller.scrollTop += markerRect.top + markerRect.height / 2 - (viewport.top + scroller.clientHeight / 2);
-    }));
-  }, [firstItemIndex, hasMoreMessages, incomingMessageIndexes.length, isLoading, loadOlderMessages, messages.length, oldestUnreadIndex, openingUnreadCount, unreadAnchorMessageId]);
+      const marker = oldestUnreadIndex === unreadMarkerIndex
+        ? scroller?.querySelector<HTMLElement>("[data-unread-marker='true']")
+        : null;
+      if (oldestUnreadIndex >= 0 && oldestUnreadIndex === unreadMarkerIndex && !marker) {
+        frame = requestAnimationFrame(settle);
+        return;
+      }
+      if (scroller && marker) {
+        const viewport = scroller.getBoundingClientRect();
+        const rect = marker.getBoundingClientRect();
+        scroller.scrollTop += rect.top + rect.height / 2 - (viewport.top + scroller.clientHeight / 2);
+      }
+      frame = requestAnimationFrame(() => setOpeningPositioned(true));
+    };
+    frame = requestAnimationFrame(settle);
+    return () => cancelAnimationFrame(frame);
+  }, [isLoading, messages.length, oldestUnreadIndex, openingPositioned, openingUnreadCount, unreadMarkerIndex]);
+
+  useEffect(() => {
+    if (!isAtBottom || isLoading || (openingUnreadCount > 0 && !openingPositioned)) return;
+    const frame = requestAnimationFrame(() => {
+      const scroller = scrollerRef.current;
+      if (!scroller || !scroller.clientHeight || scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight > 4) return;
+      if (!scroller.querySelector(`[data-index="${messages.length - 1}"]`)) return;
+      if (hasNewerMessages) {
+        setFollowingLatest(false);
+        void loadNewerMessages?.();
+      } else {
+        setFollowingLatest(true);
+        if (openingPositioned && unreadCount > 0) markEntireChatRead(chatId);
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [chatId, hasNewerMessages, isAtBottom, isLoading, loadNewerMessages, markEntireChatRead,
+    messages.length, openingPositioned, openingUnreadCount, unreadCount]);
 
   const toggleReactionMenu = useCallback((messageId: string) => {
     setActiveReactionId((current) => current === messageId ? null : messageId);
@@ -277,10 +294,12 @@ const MessageList = memo(function MessageList({
         className="h-full w-full"
         data={messages}
         firstItemIndex={firstItemIndex}
-        initialTopMostItemIndex={Math.max(0, messages.length - 1)}
+        initialTopMostItemIndex={oldestUnreadIndex >= 0
+          ? { index: oldestUnreadIndex, align: "center" }
+          : Math.max(0, messages.length - 1)}
         alignToBottom
-        followOutput={(isAtBottom) => isAtBottom ? "auto" : false}
-        atBottomStateChange={handleAtBottomStateChange}
+        followOutput={followingLatest && !hasNewerMessages ? "auto" : false}
+        atBottomStateChange={setIsAtBottom}
         increaseViewportBy={{ top: 0, bottom: 200 }}
         computeItemKey={(_index, message) => message.id}
         isScrolling={setIsScrolling}
@@ -308,7 +327,7 @@ const MessageList = memo(function MessageList({
           );
           const mentionTargets = message.mentionedJids?.map((jid) =>
             resolveMessageIdentity(jid, mentionIdentities, getContact) ?? { jid });
-          const isOldestUnread = unreadCount > 0 && index === unreadMarkerIndex;
+          const isOldestUnread = index === unreadMarkerIndex;
 
           return (
             <>
@@ -663,6 +682,8 @@ export default function CurrentChat() {
     isLoading,
     error,
     hasMoreMessages,
+    hasNewerMessages,
+    loadNewerMessages,
     unreadCount,
     unreadAnchorMessageId,
     loadCurrentChat,
@@ -744,6 +765,8 @@ export default function CurrentChat() {
             isLoading={isLoading}
             error={error}
             hasMoreMessages={hasMoreMessages}
+            hasNewerMessages={hasNewerMessages}
+            loadNewerMessages={loadNewerMessages}
             loadOlderMessages={loadOlderMessages}
             markVisibleMessagesRead={markVisibleMessagesRead}
             markEntireChatRead={markEntireChatRead}

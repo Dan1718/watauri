@@ -5,9 +5,10 @@ import { canReadConversation, visibleUnreadIds } from "../read-marking/viewport"
 export function useViewportReadMarking(
   chatId: string,
   markVisibleMessagesRead: (chatId: string, ids: string[]) => void,
+  enabled = true,
 ) {
   const [scroller, setScroller] = useState<HTMLElement | null>(null);
-  const active = useChatPollingActive();
+  const active = useChatPollingActive() && enabled;
 
   useEffect(() => {
     if (!scroller || !active) return;
@@ -16,7 +17,7 @@ export function useViewportReadMarking(
       timer = undefined;
       if (!canReadConversation(active, document.visibilityState, document.hasFocus())) return;
       const ids = visibleUnreadIds(scroller, window.innerWidth, window.innerHeight);
-      if (ids.length > 0) markVisibleMessagesRead(chatId, ids);
+      markVisibleMessagesRead(chatId, ids);
     };
     const schedule = () => {
       if (timer === undefined) timer = setTimeout(flush, 200);

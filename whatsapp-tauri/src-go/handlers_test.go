@@ -99,7 +99,7 @@ func TestMessageMentionsPersistAndReturnInOrder(t *testing.T) {
 	}
 }
 
-func TestOldestUnreadAnchorUsesChatUnreadCount(t *testing.T) {
+func TestOldestUnreadAnchorUsesSnapshotMembership(t *testing.T) {
 	newTestStore(t)
 	messages := []Message{
 		{ID: "m1", ChatJID: "c1", SenderID: "alice", Text: "old inbound", Timestamp: "2026-07-21T10:01:00Z", Status: "received"},
@@ -142,6 +142,75 @@ func TestOldestUnreadAnchorUsesChatUnreadCount(t *testing.T) {
 	}
 }
 
+func TestGroupUnreadMembershipSurvivesOutOfOrderReads(t *testing.T) {
+	newTestStore(t)
+	const chatID = "123@g.us"
+	if err := store.UpsertHistoryChat(Chat{ID: chatID, UnreadCount: 3, UnreadCountSet: true}); err != nil {
+		t.Fatal(err)
+	}
+	history := []Message{
+		{ID: "boundary", ChatJID: chatID, Timestamp: "2026-07-21T10:02:00Z", Status: "received"},
+		{ID: "outgoing", ChatJID: chatID, Timestamp: "2026-07-21T10:03:00Z", Status: "sent", IsFromMe: true},
+		{ID: "latest", ChatJID: chatID, Timestamp: "2026-07-21T10:04:00Z", Status: "received"},
+	}
+	if _, err := store.InsertHistoryMessages(history, nil); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a history row that wasn't in the unread snapshot.
+	if err := store.InsertMessage(Message{ID: "old", ChatJID: chatID, Timestamp: "2026-07-21T10:01:00Z", Status: "received"}, false); err != nil {
+		t.Fatal(err)
+	}
+	_, first := getMessagePage(t, "/api/chats/"+chatID+"?limit=2&anchor=oldestUnread")
+	if first.AnchorMessageID != "boundary" || !first.HasNewer || first.NewerCursor == nil {
+		t.Fatalf("unexpected first window: %#v", first)
+	}
+	if count, err := store.MarkChatRead(chatID, []string{"old", "latest"}); err != nil || count != 2 {
+		t.Fatalf("viewport count = %d, err = %v; want 2", count, err)
+	}
+	_, page := getMessagePage(t, "/api/chats/"+chatID+"?limit=2&anchor=oldestUnread")
+	if page.AnchorMessageID != "boundary" {
+		t.Fatalf("anchor = %q after newer read; want boundary", page.AnchorMessageID)
+	}
+	if count, err := store.markChatRead(chatID, []string{"boundary", "boundary", "old"}, false, true); err != nil || count != 1 {
+		t.Fatalf("linked-device count = %d, err = %v; want 1", count, err)
+	}
+	if count, err := store.markChatRead(chatID, nil, true, false); err != nil || count != 0 {
+		t.Fatalf("whole-chat count = %d, err = %v; want 0", count, err)
+	}
+}
+
+func TestUnreadMigrationKeepsRecordedReadsAndMissingHistory(t *testing.T) {
+	newTestStore(t)
+	for _, message := range []Message{
+		{ID: "old", ChatJID: "a", Timestamp: "2026-07-21T10:01:00Z", Status: "received"},
+		{ID: "boundary", ChatJID: "a", Timestamp: "2026-07-21T10:02:00Z", Status: "received"},
+		{ID: "read", ChatJID: "a", Timestamp: "2026-07-21T10:03:00Z", Status: "read"},
+		{ID: "only", ChatJID: "b", Timestamp: "2026-07-21T10:01:00Z", Status: "received"},
+	} {
+		if err := store.InsertMessage(message, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := store.db.Exec(`UPDATE messages SET unread = NULL; UPDATE chats SET unread_count = 2`); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := store.migrate(); err != nil {
+			t.Fatal(err)
+		}
+		for chat, want := range map[string]int{"a": 1, "b": 2} {
+			count, err := store.MarkChatRead(chat, nil)
+			if err != nil || count != want {
+				t.Fatalf("%s unread count = %d, err = %v; want %d", chat, count, err, want)
+			}
+			rows, err := store.GetUnreadInboundMessages(chat, nil)
+			if err != nil || len(rows) != 1 || (chat == "a" && rows[0].ID != "boundary") {
+				t.Fatalf("%s unread rows = %#v, err = %v", chat, rows, err)
+			}
+		}
+	}
+}
+
 func TestOldestUnreadAnchorUsesLatestPageWhenUnreadCountIsZero(t *testing.T) {
 	newTestStore(t)
 	insertTestMessages(t,
@@ -159,7 +228,7 @@ func TestOldestUnreadAnchorUsesLatestPageWhenUnreadCountIsZero(t *testing.T) {
 	}
 }
 
-func TestOldestUnreadAnchorFallsBackToOldestInboundWhenCountExceedsMessages(t *testing.T) {
+func TestOldestUnreadAnchorFallsBackToLatestWhenNoStoredUnread(t *testing.T) {
 	newTestStore(t)
 	for _, message := range []Message{
 		{ID: "m1", ChatJID: "c1", SenderID: "alice", Timestamp: "2026-07-21T10:01:00Z", Status: "read"},
@@ -175,11 +244,8 @@ func TestOldestUnreadAnchorFallsBackToOldestInboundWhenCountExceedsMessages(t *t
 	}
 
 	status, page := getMessagePage(t, "/api/chats/c1?limit=2&anchor=oldestUnread")
-	if status != http.StatusOK || len(page.Messages) != 1 || page.Messages[0].ID != "m1" {
-		t.Fatalf("status = %d, messages = %#v; want oldest inbound m1 first", status, page.Messages)
-	}
-	if !page.HasNewer {
-		t.Fatal("expected newer messages after fallback anchor")
+	if status != http.StatusOK || ids(page.Messages) != "m2,m3" || page.AnchorMessageID != "" || page.HasNewer {
+		t.Fatalf("status = %d, page = %#v; want latest page without an unread anchor", status, page)
 	}
 }
 
@@ -269,7 +335,7 @@ func TestHandleMessagesAcceptsChatIDPath(t *testing.T) {
 
 func TestHandleMessagesReturnsReceiptChanges(t *testing.T) {
 	newTestStore(t)
-	insertTestMessages(t, Message{ID: "m1", Timestamp: "2026-07-21T10:00:00Z", Status: "sent"})
+	insertTestMessages(t, Message{ID: "m1", Timestamp: "2026-07-21T10:00:00Z", Status: "sent", IsFromMe: true})
 	_, initial := getMessagePage(t, "/api/chats/c1")
 	if err := store.UpdateMessageStatus([]string{"m1"}, "read"); err != nil {
 		t.Fatal(err)

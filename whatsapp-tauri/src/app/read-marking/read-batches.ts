@@ -1,5 +1,9 @@
 import type { Message } from "../context/chats-provider";
 
+export function isUnreadInbound(message: Message) {
+  return !message.isSentFromUser && !message.read && (message.unread ?? true);
+}
+
 /** Keeps successful local reads across cached pages and overlapping polls. */
 export class ReadBatches {
   private confirmed = new Map<string, Set<string>>();
@@ -35,17 +39,18 @@ export class ReadBatches {
     send: (ids: string[]) => Promise<{ unreadCount: number }>,
     commit: (ids: string[], unreadCount: number) => void,
     optimisticallyMark: (ids: string[]) => void = () => {},
+    canRetryAll: () => boolean = isActive,
   ) {
     if (!isActive() || this.inFlight.has(chatId)) return;
-    if (this.retryAll.has(chatId)) {
-      return this.markAll(chatId, messages, isActive, () => send([]), commit, optimisticallyMark);
+    if (this.retryAll.has(chatId) && canRetryAll()) {
+      return this.markAll(chatId, messages, () => isActive() && canRetryAll(), () => send([]), commit, optimisticallyMark);
     }
     const visible = new Set(visibleIds);
     const confirmed = this.confirmed.get(chatId);
     const retryIds = this.retry.get(chatId) ?? new Set<string>();
     const ids = [...new Set([
       ...messages.filter((message) =>
-      visible.has(message.id) && !message.isSentFromUser && !message.read && !confirmed?.has(message.id)
+      visible.has(message.id) && isUnreadInbound(message) && !confirmed?.has(message.id)
       ).map(({ id }) => id),
       ...retryIds,
     ])];
@@ -91,7 +96,7 @@ export class ReadBatches {
     }
     const optimistic = this.optimistic.get(chatId);
     const ids = messages
-      .filter((message) => !message.isSentFromUser && (!message.read || optimistic?.has(message.id)))
+      .filter((message) => isUnreadInbound(message) || optimistic?.has(message.id))
       .map(({ id }) => id);
 
     optimisticallyMark(ids);

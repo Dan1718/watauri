@@ -15,7 +15,7 @@ import { getDisplayNameFromJid, normalizeJid, resolveContactDisplayName } from "
 import { BackendMessage, listBackendMessages, markBackendChatRead, sendBackendMessage } from "../backend";
 import { useChatPollingActive } from "../hooks/use-chat-polling-active";
 import { useRealtime } from "./realtime-provider";
-import { ReadBatches } from "../read-marking/read-batches";
+import { isUnreadInbound, ReadBatches } from "../read-marking/read-batches";
 import { canReadConversation } from "../read-marking/viewport";
 import { useProfile } from "../hooks/use-profile";
 
@@ -39,6 +39,7 @@ export type CurrentChatData = {
   isLoading: boolean;
   error: string | null;
   hasMoreMessages: boolean;
+  hasNewerMessages?: boolean;
   unreadAnchorMessageId: string | null;
 };
 
@@ -46,6 +47,7 @@ export type CurrentChat = CurrentChatData & {
   loadCurrentChat: (chat: Partial<CurrentChatData>) => void;
   sendMessage: (text: string) => boolean;
   loadOlderMessages: () => Promise<void>;
+  loadNewerMessages?: () => Promise<void>;
   markVisibleMessagesRead: (chatId: string, ids: string[]) => void;
   markEntireChatRead: (chatId: string) => void;
 };
@@ -66,6 +68,7 @@ function toMessage(message: BackendMessage, fallbackContactId: string): Message 
     sent: message.status !== "pending",
     delivered: message.status === "delivered" || message.status === "read",
     read: message.status === "read",
+    unread: message.unread,
     pending: message.status === "pending",
     mediaType: message.mediaType,
     mentionedJids: message.mentionedJids ?? [],
@@ -83,7 +86,7 @@ function reconcileOptimisticMessage(messages: Message[], clientSendId: string, s
 function sameMessage(a: Message, b: Message) {
   return a.id === b.id && a.contactId === b.contactId && a.message === b.message &&
     a.timestamp === b.timestamp && a.isSentFromUser === b.isSentFromUser &&
-    a.read === b.read && a.sent === b.sent && a.delivered === b.delivered &&
+    a.read === b.read && a.unread === b.unread && a.sent === b.sent && a.delivered === b.delivered &&
     a.pending === b.pending &&
     a.mediaType === b.mediaType &&
     a.mentionedJids?.length === b.mentionedJids?.length &&
@@ -91,6 +94,12 @@ function sameMessage(a: Message, b: Message) {
     (a.reactions === b.reactions || Boolean(a.reactions && b.reactions &&
       a.reactions.length === b.reactions.length && a.reactions.every((reaction, index) =>
         reaction.emoji === b.reactions![index].emoji && reaction.count === b.reactions![index].count)));
+}
+
+function compareMessages(a: Message, b: Message) {
+  const time = (typeof a.timestamp === "number" ? a.timestamp : Date.parse(a.timestamp)) -
+    (typeof b.timestamp === "number" ? b.timestamp : Date.parse(b.timestamp));
+  return time || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 }
 
 export function mergeMessages(previous: Message[], incoming: Message[], prepend = false) {
@@ -102,17 +111,12 @@ export function mergeMessages(previous: Message[], incoming: Message[], prepend 
     const existing = previousById.get(message.id);
     previousById.set(id, existing && sameMessage(existing, message) ? existing : message);
   });
-  const compare = (a: Message, b: Message) => {
-    const time = (typeof a.timestamp === "number" ? a.timestamp : Date.parse(a.timestamp)) -
-      (typeof b.timestamp === "number" ? b.timestamp : Date.parse(b.timestamp));
-    return time || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-  };
   const merged = prepend
     ? [
-        ...[...incomingById.values()].filter((message) => !previousIds.has(message.id)).sort(compare),
+        ...[...incomingById.values()].filter((message) => !previousIds.has(message.id)).sort(compareMessages),
         ...[...previousById.values()].filter((message) => previousIds.has(message.id)),
       ]
-    : [...previousById.values()].sort(compare);
+    : [...previousById.values()].sort(compareMessages);
   return merged.length === previous.length && merged.every((message, index) => message === previous[index])
     ? previous
     : merged;
@@ -122,6 +126,7 @@ type CachedMessages = {
   messages: Message[];
   nextCursor: string | null;
   latestCursor: string | null;
+  newerCursor: string | null;
   hasMore: boolean;
   initialized: boolean;
   unreadAnchorMessageId: string | null;
@@ -179,13 +184,15 @@ export default function CurrentChatProvider({ children }: PropsWithChildren) {
   chatsRef.current = complete;
   currentChatRef.current = currentChat;
 
-  const requestPage = useCallback(async (chatId: string, direction: "initial" | "newer" | "older") => {
+  const requestPage = useCallback(async (chatId: string, direction: "initial" | "newer" | "older" | "forward") => {
     while (requestRef.current) {
-      if (direction === "newer") return;
+      if (direction === "newer" || direction === "forward") return;
       await requestRef.current.done;
     }
     const cached = cacheRef.current.get(chatId);
     if (direction === "older" && (!cached?.hasMore || !cached.nextCursor)) return;
+
+    if (direction === "forward" && !cached?.newerCursor) return;
 
     const controller = new AbortController();
     let finishRequest!: () => void;
@@ -202,20 +209,34 @@ export default function CurrentChatProvider({ children }: PropsWithChildren) {
           ? "oldestUnread"
           : undefined,
         before: direction === "older" ? cached?.nextCursor ?? undefined : undefined,
-        after: direction === "newer" ? cached?.latestCursor ?? undefined : undefined,
+        after: direction === "forward"
+          ? cached?.newerCursor ?? undefined
+          : direction === "newer" ? cached?.latestCursor ?? undefined : undefined,
         signal: controller.signal,
       });
       if (controller.signal.aborted) return;
 
       const chat = chatsRef.current.find((item: Chat) => item.id === chatId);
       const fallbackContactId = typeof chat?.contactId === "string" ? chat.contactId : chatId;
-      const incoming = readBatches.reconcile(chatId, page.messages.map((message) => toMessage(message, fallbackContactId)));
       const current = cacheRef.current.get(chatId);
+      const incoming = readBatches.reconcile(chatId, page.messages.map((message) => toMessage(message, fallbackContactId)));
+      // Revision deltas may include messages beyond the loaded timeline.
+      // Leave those rows to the forward cursor so they're never shown across a gap.
+      const lastTimelineMessage = current?.newerCursor
+        ? current.messages.filter((message) => !message.pending).at(-1)
+        : undefined;
+      const visiblePage = direction === "newer" && current?.newerCursor && lastTimelineMessage
+        ? incoming.filter((message) => compareMessages(message, lastTimelineMessage) <= 0)
+        : incoming;
       const candidate: CachedMessages = direction === "initial" || !current
         ? {
-            messages: mergeMessages(incoming, current?.messages ?? []),
+            messages: mergeMessages(
+              current?.messages.filter((message) => message.pending) ?? [],
+              incoming,
+            ),
             nextCursor: page.nextCursor,
             latestCursor: page.latestCursor,
+            newerCursor: page.newerCursor ?? null,
             hasMore: page.hasMore,
             initialized: true,
             unreadAnchorMessageId: page.anchorMessageId ?? null,
@@ -230,13 +251,15 @@ export default function CurrentChatProvider({ children }: PropsWithChildren) {
             }
           : {
               ...current,
-              messages: mergeMessages(current.messages, incoming),
-              latestCursor: page.latestCursor ?? current.latestCursor,
+              messages: mergeMessages(current.messages, visiblePage),
+              latestCursor: direction === "newer" ? page.latestCursor ?? current.latestCursor : current.latestCursor,
+              newerCursor: direction === "forward" ? page.newerCursor ?? null : current.newerCursor,
               unreadAnchorMessageId: current.unreadAnchorMessageId,
             };
       const next = current && candidate.messages === current.messages &&
         candidate.nextCursor === current.nextCursor &&
         candidate.latestCursor === current.latestCursor &&
+        candidate.newerCursor === current.newerCursor &&
         candidate.hasMore === current.hasMore &&
         candidate.initialized === current.initialized &&
         candidate.unreadAnchorMessageId === current.unreadAnchorMessageId
@@ -246,12 +269,14 @@ export default function CurrentChatProvider({ children }: PropsWithChildren) {
       setCurrentChat((prev) => {
         if (prev.chatId !== chatId) return prev;
         if (prev.messages === next.messages && prev.hasMoreMessages === next.hasMore &&
+          prev.hasNewerMessages === Boolean(next.newerCursor) &&
           prev.unreadAnchorMessageId === next.unreadAnchorMessageId &&
           !prev.isLoading && prev.error === null) return prev;
         return {
           ...prev,
           messages: next.messages,
           hasMoreMessages: next.hasMore,
+          hasNewerMessages: Boolean(next.newerCursor),
           unreadAnchorMessageId: next.unreadAnchorMessageId,
           isLoading: false,
           error: null,
@@ -272,13 +297,12 @@ export default function CurrentChatProvider({ children }: PropsWithChildren) {
     }
   }, [readBatches]);
 
-  const refreshCurrentChat = useCallback(async (chatId: string) => {
+  const refreshCurrentChat = useCallback(async (chatId: string, reopen = false) => {
     const activeRequest = requestRef.current;
     if (activeRequest) await activeRequest.done;
     if (currentChatRef.current.chatId !== chatId) return;
     const initialized = cacheRef.current.get(chatId)?.initialized;
-    const hasUnreadMessages = currentChatRef.current.unreadCount > 0;
-    await requestPage(chatId, initialized && !hasUnreadMessages ? "newer" : "initial");
+    await requestPage(chatId, initialized && !reopen && !currentChatRef.current.isLoading ? "newer" : "initial");
   }, [requestPage]);
 
   useEffect(() => {
@@ -316,7 +340,7 @@ export default function CurrentChatProvider({ children }: PropsWithChildren) {
     }
     if (event.type === "connected" || event.type === "resync" ||
       ((event.type === "message" || event.type === "receipt") && event.chatId === chatId)) {
-      void refreshCurrentChat(chatId);
+      void refreshCurrentChat(chatId, event.type === "resync");
     }
   }), [refreshCurrentChat, realtime.subscribe]);
 
@@ -392,6 +416,7 @@ export default function CurrentChatProvider({ children }: PropsWithChildren) {
           group: null,
           messages: cached?.messages ?? [],
           hasMoreMessages: cached?.hasMore ?? false,
+          hasNewerMessages: Boolean(cached?.newerCursor),
           isLoading: !cached?.initialized || (chat.unreadCount ?? 0) > 0,
           unreadAnchorMessageId: null,
           error: null,
@@ -399,6 +424,13 @@ export default function CurrentChatProvider({ children }: PropsWithChildren) {
         ...chat,
       };
     });
+  }, []);
+
+  const canMarkEntireChatRead = useCallback((chatId: string) => {
+    const current = currentChatRef.current;
+    const cached = cacheRef.current.get(chatId);
+    return current.chatId === chatId && !current.isLoading && !current.error &&
+      cached?.initialized === true && cached.newerCursor === null;
   }, []);
 
   const markVisibleMessagesRead = useCallback((chatId: string, ids: string[]) => {
@@ -420,7 +452,7 @@ export default function CurrentChatProvider({ children }: PropsWithChildren) {
       (messageIds) => {
         if (!mountedRef.current) return;
         const newlyReadCount = currentChatRef.current.messages.filter((message) =>
-          messageIds.includes(message.id) && !message.isSentFromUser && !message.read
+          messageIds.includes(message.id) && isUnreadInbound(message)
         ).length;
         const optimisticUnreadCount = Math.max(0, currentChatRef.current.unreadCount - newlyReadCount);
         readBatches.beginOptimistic(chatId, messageIds);
@@ -433,13 +465,14 @@ export default function CurrentChatProvider({ children }: PropsWithChildren) {
           ? { ...prev, unreadCount: optimisticUnreadCount, messages: readBatches.reconcile(chatId, prev.messages) }
           : prev);
       },
+      () => canMarkEntireChatRead(chatId),
     ).catch(() => {
       // Keep the optimistic read state; the viewport hook will retry this batch.
     });
-  }, [readBatches, setChatUnreadCount]);
+  }, [canMarkEntireChatRead, readBatches, setChatUnreadCount]);
 
   const markEntireChatRead = useCallback((chatId: string) => {
-    const isActive = () => mountedRef.current && activeChatIdRef.current === chatId && currentChatRef.current.chatId === chatId &&
+    const isActive = () => canMarkEntireChatRead(chatId) && mountedRef.current && activeChatIdRef.current === chatId && currentChatRef.current.chatId === chatId &&
       canReadConversation(readSettingsRef.current.pollingActive, document.visibilityState, document.hasFocus());
     void readBatches.markAll(chatId, currentChatRef.current.messages, isActive,
       () => markBackendChatRead(chatId, readSettingsRef.current.readReceiptsEnabled, []),
@@ -469,7 +502,7 @@ export default function CurrentChatProvider({ children }: PropsWithChildren) {
     ).catch(() => {
       // Preserve optimistic state and retry the whole-chat operation on the next viewport pass.
     });
-  }, [readBatches, setChatUnreadCount]);
+  }, [canMarkEntireChatRead, readBatches, setChatUnreadCount]);
 
   const loadOlderMessages = useCallback(async () => {
     const chatId = currentChatRef.current.chatId;
@@ -480,6 +513,14 @@ export default function CurrentChatProvider({ children }: PropsWithChildren) {
     });
     olderRequestRef.current = { chatId, promise };
     await promise;
+  }, [requestPage]);
+
+  const loadNewerMessages = useCallback(async () => {
+    const chatId = currentChatRef.current.chatId;
+    if (!chatId) return;
+    // A revision refresh can overlap Virtuoso's end notification.
+    while (requestRef.current) await requestRef.current.done;
+    if (currentChatRef.current.chatId === chatId) await requestPage(chatId, "forward");
   }, [requestPage]);
 
   const sendMessage = useCallback((text: string) => {
@@ -507,7 +548,7 @@ export default function CurrentChatProvider({ children }: PropsWithChildren) {
     cacheRef.current.set(chatId, cached
       ? { ...cached, messages: mergeMessages(cached.messages, [optimisticMessage]) }
       : {
-          messages: [optimisticMessage], nextCursor: null, latestCursor: null, hasMore: false, initialized: false,
+          messages: [optimisticMessage], nextCursor: null, latestCursor: null, newerCursor: null, hasMore: false, initialized: false,
           unreadAnchorMessageId: null,
         });
     setCurrentChat((prev) => prev.chatId === chatId
@@ -554,8 +595,8 @@ export default function CurrentChatProvider({ children }: PropsWithChildren) {
   }, []);
 
   const value = useMemo(
-    () => ({ ...currentChat, loadCurrentChat, sendMessage, loadOlderMessages, markVisibleMessagesRead, markEntireChatRead }),
-    [currentChat, loadCurrentChat, sendMessage, loadOlderMessages, markVisibleMessagesRead, markEntireChatRead]
+    () => ({ ...currentChat, loadCurrentChat, sendMessage, loadOlderMessages, loadNewerMessages, markVisibleMessagesRead, markEntireChatRead }),
+    [currentChat, loadCurrentChat, sendMessage, loadOlderMessages, loadNewerMessages, markVisibleMessagesRead, markEntireChatRead]
   );
 
   return (

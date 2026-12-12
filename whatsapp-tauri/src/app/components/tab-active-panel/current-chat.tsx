@@ -18,6 +18,7 @@ import { normalizeJid, resolveContactDisplayName } from "@/app/utils";
 import Reaction from "../message/reaction";
 import ChatInfoPanel from "./chat-info-panel";
 import ComposerInput from "./composer-input";
+import { MediaSelection } from "./media";
 import ContactHeader from "./contact-header";
 import ChatMessage, { MentionTarget } from "./chat-message";
 import MessageReactions from "./message-reactions";
@@ -802,6 +803,7 @@ export default function CurrentChat() {
         infoOpen={infoOpen}
         onToggleInfo={() => setInfoOpen((open) => !open)}
       />
+      <MediaSelection chatId={chatId}>
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <div className="relative flex min-h-0 min-w-0 flex-1 flex-col items-center justify-end bg-[#161717] bg-[url('/background.webp')] bg-repeat">
           <MessageList
@@ -850,6 +852,7 @@ export default function CurrentChat() {
           />
         ) : null}
       </div>
+      </MediaSelection>
     </section>
   );
 }

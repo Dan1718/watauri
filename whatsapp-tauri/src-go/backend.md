@@ -511,7 +511,11 @@ The send endpoint claims the token and uploads the staged file to WhatsApp using
 
 ### `GET /api/media/{messageId}?chatId={chatId}`
 
-Retrieves a sent or received attachment from WhatsApp using the message ID and chat ID. The local desktop client uses this endpoint after the user picks a destination. Success returns a binary response with an attachment filename.
+Retrieves a sent or received attachment from WhatsApp using the message ID and chat ID. The local desktop client uses this endpoint for explicit previews and saves. Requests must come from a loopback address with host `127.0.0.1:8090` and no `Sec-Fetch-Site` header. Success returns a binary response with an attachment filename.
+
+Add `&preview=metadata` for a local SQLite lookup without a WhatsApp download. The JSON response contains `mime`, declared byte `size` (zero if unknown), and `thumbnail` (base64 JPEG or null). New image and video references retain embedded thumbnails up to 128 KiB. Older references and sends without thumbnails support on-demand previews. The desktop client limits full previews to 32 MiB and releases blob URLs when the preview closes or unmounts.
+
+For bulk saves, Tauri prompts for a directory once and requests each selected message sequentially. The sidecar uses its usual temporary staging file and removes it after serving the request. Tauri writes a temporary file in the chosen directory and commits it without overwriting existing files, adding a numbered suffix on collision. Each result is reported separately. Retry asks for a directory again and processes only failed items.
 
 Live messages, history sync, and outgoing sends retain the WhatsApp download reference in SQLite alongside the message. Message pages expose the filename as `attachmentName` when the reference is present. Earlier records that only stored `mediaType` appear as unavailable. View-once and disappearing media are excluded from downloads. If WhatsApp no longer has a stored file or the transfer fails, the endpoint returns `502` and the desktop client shows the error.
 

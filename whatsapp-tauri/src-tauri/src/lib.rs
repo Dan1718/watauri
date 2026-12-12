@@ -80,6 +80,9 @@ pub fn run() {
         desktop_notifications::set_notification_preferences,
         desktop_notifications::take_notification_chat,
         attachments::save_attachment,
+        attachments::save_attachments,
+        attachments::attachment_metadata,
+        attachments::preview_attachment,
     ]);
 
     builder

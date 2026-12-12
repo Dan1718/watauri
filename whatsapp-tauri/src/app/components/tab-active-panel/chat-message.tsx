@@ -1,3 +1,4 @@
+import { MediaPreview } from "./media";
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { isUnreadInbound } from "../../read-marking/read-batches";
@@ -93,6 +94,7 @@ function AttachmentDownload({ chatJid, id, filename, mediaType }: {
 
   return (
     <div className="mb-1 min-w-0">
+      <MediaPreview chatId={chatJid} messageId={id} filename={filename} kind={mediaType} />
       <button type="button" disabled={isDownloading} onClick={() => void save()}
         className="flex max-w-full items-center gap-2 rounded px-1 py-1 text-sm text-white hover:bg-white/10 disabled:opacity-70"
         aria-label={`Download ${filename}`}>

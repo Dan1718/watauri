@@ -230,7 +230,7 @@ Returns all chats for the authenticated user from local SQLite storage.
 - Group chats include a nested `groupMetadata` object when group metadata has been received. It includes available description, owner/creation, restrictions, disappearing-message, approval, community relationship, suspension, and deletion fields. The existing top-level `isAnnouncement` and `isSuspended` values remain compatibility aliases.
 - Group metadata is populated from joined-group sync, available history-sync conversation fields, and live group-info events. Partial updates modify only supplied values; absent fields preserve stored values.
 - A `lastMessage`, when present, is loaded from its stored message row and includes its chat JID, sender, text, timestamp, status, media type when non-empty, and `isFromMe` value. If the chat references a missing message row, `lastMessage` is omitted.
-- Metadata-only chat updates preserve the stored `unreadCount`; history-sync conversation counts are authoritative, and only newly inserted live inbound messages increment the count.
+- Metadata-only chat updates preserve the stored `unreadCount`. History-sync snapshots set it until the chat has a stored read inbound message. After that, history sync preserves the current count and stores imported inbound messages strictly older than the newest read inbound message as read. Only newly inserted live inbound messages increment the count.
 - Real-time invalidations are streamed over `GET /api/events`; the frontend refreshes the chat list on connection and relevant events, without a polling fallback when SSE is disconnected.
 
 **Status**: Implemented (`GET`, SQLite-backed)

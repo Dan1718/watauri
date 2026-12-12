@@ -50,6 +50,55 @@ func TestInsertHistoryMessagesPreservesDuplicatesRevisionsAndChatSummary(t *test
 	}
 }
 
+func TestHistorySyncPreservesLocalReadState(t *testing.T) {
+	newTestStore(t)
+	snapshot := Chat{ID: "c1", UnreadCount: 1, UnreadCountSet: true}
+	if err := store.UpsertHistoryChat(snapshot); err != nil {
+		t.Fatal(err)
+	}
+	viewed := Message{ID: "viewed", ChatJID: "c1", Timestamp: "2025-01-01T00:00:02Z", Status: "received"}
+	if _, err := store.InsertHistoryMessages([]Message{viewed}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if count, err := store.MarkChatRead("c1", []string{viewed.ID}); err != nil || count != 0 {
+		t.Fatalf("mark read count = %d, err = %v; want 0", count, err)
+	}
+	reply := Message{ID: "reply", ChatJID: "c1", Timestamp: "2025-01-01T00:00:05Z", Status: "sent", IsFromMe: true}
+	if err := store.InsertMessage(reply, false); err != nil {
+		t.Fatal(err)
+	}
+	live := Message{ID: "live", ChatJID: "c1", Timestamp: "2025-01-01T00:00:04Z", Status: "received"}
+	if err := store.InsertMessage(live, true); err != nil {
+		t.Fatal(err)
+	}
+
+	snapshot.UnreadCount = 8
+	if err := store.UpsertHistoryChat(snapshot); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := store.db.QueryRow(`SELECT unread_count FROM chats WHERE jid = 'c1'`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("unread count after snapshot = %d, err = %v; want 1", count, err)
+	}
+	history := []Message{
+		{ID: "older", ChatJID: "c1", Timestamp: "2025-01-01T00:00:01Z", Status: "received"},
+		{ID: "same-time", ChatJID: "c1", Timestamp: viewed.Timestamp, Status: "received"},
+		{ID: "newer", ChatJID: "c1", Timestamp: "2025-01-01T00:00:03Z", Status: "received"},
+	}
+	if _, err := store.InsertHistoryMessages(history, nil); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]string{"older": "read", "same-time": "received", "newer": "received", "live": "received"} {
+		var status string
+		if err := store.db.QueryRow(`SELECT status FROM messages WHERE id = ?`, id).Scan(&status); err != nil || status != want {
+			t.Fatalf("%s status = %q, err = %v; want %q", id, status, err, want)
+		}
+	}
+	if err := store.db.QueryRow(`SELECT unread_count FROM chats WHERE jid = 'c1'`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("unread count after import = %d, err = %v; want 1", count, err)
+	}
+}
+
 func TestWriteHistoryParticipantsKeepsHistoryInsertOnlyAndDepartures(t *testing.T) {
 	newTestStore(t)
 	if err := store.UpsertChat(Chat{ID: "g@g.us", IsGroup: true}); err != nil {

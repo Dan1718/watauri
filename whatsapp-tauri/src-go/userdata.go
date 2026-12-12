@@ -351,6 +351,14 @@ func timestampEpoch(timestamp string) (int64, error) {
 }
 
 func (s *UserDataStore) UpsertChat(chat Chat) error {
+	return s.upsertChat(chat, false)
+}
+
+func (s *UserDataStore) UpsertHistoryChat(chat Chat) error {
+	return s.upsertChat(chat, true)
+}
+
+func (s *UserDataStore) upsertChat(chat Chat, fromHistory bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -374,7 +382,9 @@ func (s *UserDataStore) UpsertChat(chat Chat) error {
 			last_message_timestamp=COALESCE(NULLIF(EXCLUDED.last_message_timestamp, ''), last_message_timestamp),
 			last_message_timestamp_epoch=COALESCE(EXCLUDED.last_message_timestamp_epoch, last_message_timestamp_epoch),
 			last_message_sender=COALESCE(NULLIF(EXCLUDED.last_message_sender, ''), last_message_sender),
-			unread_count=CASE WHEN ? THEN EXCLUDED.unread_count ELSE chats.unread_count END,
+			unread_count=CASE WHEN ? AND NOT (? AND EXISTS (
+				SELECT 1 FROM messages WHERE chat_jid = chats.jid AND is_from_me = 0 AND status = 'read'
+			)) THEN EXCLUDED.unread_count ELSE chats.unread_count END,
 			is_group=CASE WHEN EXCLUDED.is_group = 1 THEN 1 ELSE chats.is_group END,
 			is_archived=CASE WHEN ? THEN EXCLUDED.is_archived ELSE chats.is_archived END,
 			is_starred=CASE WHEN ? THEN EXCLUDED.is_starred ELSE chats.is_starred END,
@@ -384,7 +394,7 @@ func (s *UserDataStore) UpsertChat(chat Chat) error {
 		chat.LastMessageID, chat.LastMessageText, chat.LastMessageTimestamp, lastMessageEpoch, chat.LastMessageSender,
 		chat.UnreadCount, boolToInt(chat.IsGroup),
 		boolToInt(chat.IsArchived), boolToInt(chat.IsStarred), boolToInt(chat.IsCommunity),
-		now, chat.UnreadCountSet, chat.IsArchivedSet, chat.IsStarredSet, chat.IsCommunitySet,
+		now, chat.UnreadCountSet, fromHistory, chat.IsArchivedSet, chat.IsStarredSet, chat.IsCommunitySet,
 	)
 	if err != nil {
 		log.Printf("[store] UpsertChat(%s) error: %v (%v)", chat.ID, err, time.Since(start))
@@ -1116,6 +1126,11 @@ func (s *UserDataStore) InsertHistoryMessagesContext(ctx context.Context, messag
 	}
 	defer tx.Rollback()
 	chatJID := messages[0].ChatJID
+	var readCutoff sql.NullInt64
+	if err := tx.QueryRowContext(ctx, `SELECT MAX(timestamp_epoch) FROM messages
+		WHERE chat_jid = ? AND is_from_me = 0 AND status = 'read'`, chatJID).Scan(&readCutoff); err != nil {
+		return 0, err
+	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO chats (jid, is_group, updated_at) VALUES (?, ?, ?) ON CONFLICT(jid) DO NOTHING`,
 		chatJID, boolToInt(strings.HasSuffix(chatJID, "@g.us")), time.Now().Format(time.RFC3339)); err != nil {
 		return 0, err
@@ -1152,6 +1167,9 @@ func (s *UserDataStore) InsertHistoryMessagesContext(ctx context.Context, messag
 		message := item.message
 		if message.ChatJID != chatJID {
 			return 0, fmt.Errorf("history message chat %q does not match conversation %q", message.ChatJID, chatJID)
+		}
+		if !message.IsFromMe && readCutoff.Valid && item.epoch < readCutoff.Int64 {
+			message.Status = "read"
 		}
 		result, err := insertStmt.ExecContext(ctx, message.ID, chatJID, message.SenderID, message.Text, message.Timestamp, item.epoch,
 			message.Status, message.MediaType, boolToInt(message.IsFromMe), item.mentions, firstRevision+int64(i))

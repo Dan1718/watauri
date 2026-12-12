@@ -217,7 +217,7 @@ func (wa *WAManager) processHistoryChunk(data *waHistorySync.HistorySync, syncTi
 			chat.Name = &name
 		}
 		if err := wa.writeHistoryMetadata(func() error {
-			return wa.store.UpsertChat(chat)
+			return wa.store.UpsertHistoryChat(chat)
 		}); err != nil {
 			log.Printf("[wa] failed to upsert history chat %s: %v", chatJID, err)
 			conversationsSkipped++

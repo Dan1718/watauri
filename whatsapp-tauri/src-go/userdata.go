@@ -2019,15 +2019,27 @@ func (s *UserDataStore) GetMessageNotification(ctx context.Context, chatID, mess
 	defer s.mu.RUnlock()
 
 	var notification messageNotification
+	var isGroup bool
 	err := s.db.QueryRowContext(ctx, `
 		SELECT COALESCE(NULLIF(c.name, ''), NULLIF(contact.name, ''), NULLIF(contact.push_name, ''), c.jid),
-		       COALESCE(m.text, ''), c.unread_count
+		       COALESCE(m.text, ''), c.unread_count, COALESCE(c.is_group, 0)
 		FROM chats c
 		JOIN messages m ON m.chat_jid = c.jid AND m.id = ?
 		LEFT JOIN contacts contact ON contact.jid = c.jid
 		WHERE c.jid = ? AND c.jid <> ? AND c.is_muted = 0 AND m.is_from_me = 0 AND m.status <> 'read'
 	`, messageID, chatID, types.StatusBroadcastJID.String()).Scan(
-		&notification.ChatName, &notification.Text, &notification.UnreadCount,
+		&notification.ChatName, &notification.Text, &notification.UnreadCount, &isGroup,
 	)
-	return notification, err
+	if err != nil {
+		return notification, err
+	}
+	if !isGroup {
+		contact, found, err := s.resolveContactContextLocked(ctx, chatID)
+		if err != nil {
+			log.Printf("[store] failed to resolve contact for notification chat %s: %v", chatID, err)
+		} else if found && (contact.Name != "" || contact.PushName != "") {
+			notification.ChatName = contactDisplayName(contact, chatID)
+		}
+	}
+	return notification, nil
 }

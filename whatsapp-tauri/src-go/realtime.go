@@ -21,6 +21,7 @@ type RealtimeEvent struct {
 	ChatID       string   `json:"chatId,omitempty"`
 	MessageIDs   []string `json:"messageIds,omitempty"`
 	ClientSendID string   `json:"clientSendId,omitempty"`
+	Incoming     bool     `json:"incoming,omitempty"`
 	Progress     *int     `json:"progress,omitempty"`
 	SyncType     string   `json:"syncType,omitempty"`
 }
@@ -128,7 +129,7 @@ func (h *EventHub) Publish(event RealtimeEvent) {
 			h.syncProgress[event.SyncType] = *event.Progress
 		}
 	}
-	if len(h.syncTypes) > 0 && isInvalidationEvent(event.Type) {
+	if len(h.syncTypes) > 0 && isInvalidationEvent(event.Type) && !event.Incoming {
 		h.pending = true
 		h.mu.Unlock()
 		traceEvent(context.Background(), "realtime.publish", map[string]any{"type": event.Type, "coalesced": true, "duration_ns": time.Since(started).Nanoseconds()})

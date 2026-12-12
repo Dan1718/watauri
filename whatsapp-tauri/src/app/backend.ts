@@ -91,6 +91,13 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export const listBackendChats = (signal?: AbortSignal) =>
   request<BackendChat[]>("/api/chats", { signal });
 
+export const setBackendChatMuted = (chatId: string, muted: boolean) =>
+  request<void>(`/api/chats/${encodeURIComponent(chatId)}/mute`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ muted }),
+  });
+
 export const getBackendProfile = (signal?: AbortSignal) =>
   request<BackendProfile>("/api/profile", { signal });
 

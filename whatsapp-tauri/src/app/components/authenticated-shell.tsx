@@ -7,6 +7,7 @@ import CurrentChatProvider from "../context/current-chat-provider";
 import NewChatProvider from "../context/new-chat-provider";
 import ProfileProvider from "../context/profile-provider";
 import RealtimeProvider, { useRealtime } from "../context/realtime-provider";
+import NotificationChatRouter from "../notifications/notification-chat-router";
 import TabProvider from "../context/tab-provider";
 import TabActivePanel from "./tab-active-panel";
 import TabIcons from "./tab-icons";
@@ -65,6 +66,7 @@ export default function AuthenticatedShell() {
             <ChatsProvider>
               <CurrentChatProvider>
                 <NewChatProvider>
+                  <NotificationChatRouter />
                   <HistorySyncProgress />
                   <section className="flex h-full w-full overflow-hidden">
                     <div className="h-full w-20 shrink-0">

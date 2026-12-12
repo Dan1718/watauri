@@ -51,7 +51,7 @@ The trace stream includes:
 - HTTP request spans and response status/byte counts. Dynamic chat and avatar IDs are replaced with route placeholders in trace route names.
 - Chat-list and message-page store/assembly and JSON-encoding spans.
 - History-sync chunk, dump, push-name, JID-mapping, conversation, group participant/metadata, message parsing, and message insertion timings and item counts.
-- WhatsApp event-handler duration by event type, sync/contact/group sync spans, and text-send persistence, network-send, and status-update timings. Message content and JIDs are not included in trace fields.
+- WhatsApp event-handler duration by event type, sync/contact/group sync spans, and text-send timings. The whatsmeow call reports its internal queue, socket send, and response wait separately. The asynchronous persistence span reports time in the outgoing queue and the duration of the write attempt, including store lock wait. Message content and JIDs are not included in trace fields.
 - Avatar backfill, attempt, queue wait, per-JID lock wait, WhatsApp picture lookup, download, file write, and metadata persistence timings. Avatar events report contact/group type and byte/count fields, not JIDs or URLs.
 - Realtime event publication fan-out and SSE event encoding/write/flush timings, including slow-subscriber resync counts.
 - SQLite prepare, query, execution, and row-iteration timings for database calls. SQL statement text is included to identify the operation; bound argument values are omitted.
@@ -297,7 +297,7 @@ Sends and persists a text message to a chat. Attachment sending is not implement
 }
 ```
 
-`clientSendId` is an optional client-generated correlation ID. When supplied, the send response and the initial `message` invalidation include it so the frontend can reconcile its optimistic message with the persisted message before refreshing the conversation.
+`clientSendId` is an optional client-generated correlation ID. When supplied, the send response and the post-commit `message` invalidation include it so the frontend can reconcile its optimistic message with the WhatsApp message ID.
 
 **Response `200`**
 ```json
@@ -316,12 +316,14 @@ Sends and persists a text message to a chat. Attachment sending is not implement
 
 **Response `400`** — empty text.
 
-**Response `503`** — WhatsApp client unavailable. Invalid chat IDs return `400`, persistence failures `500`, and send failures `502`.
+**Response `503`** — WhatsApp client unavailable. Invalid chat IDs return `400` and send failures return `502`.
 
 **Behavior**:
-- Calls `wa.client.SendMessage()`.
-- Returns the stored/sent message as JSON.
-- Persists the sent message to local SQLite and updates chat metadata.
+- Holds the outgoing message in memory while whatsmeow sends it. The local `userdata.db` does not gate dispatch.
+- Returns the acknowledged message as JSON as soon as WhatsApp responds. The acknowledgment means WhatsApp accepted the message. Delivery and read receipts can follow.
+- Queues the acknowledged message for a local SQLite write and chat summary update. Ready outgoing writes take priority over ordinary store writers once the active writer finishes. Receipts that arrive before the commit are captured in memory.
+- Publishes the message invalidation after committing. Chat and history reads reflect the row once the write commits. Failed writes retry with the same WhatsApp message ID and never dispatch again.
+- If the backend exits before the write commits, the local copy can be missing until a subsequent sync restores it.
 
 **Status**: Implemented (`POST`)
 

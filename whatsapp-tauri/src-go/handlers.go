@@ -453,8 +453,6 @@ func handleSendMessage(w http.ResponseWriter, r *http.Request, chatID string) {
 			writeJSONError(w, "invalid chat ID", http.StatusBadRequest)
 		case errors.Is(err, errWAUnavailable):
 			writeJSONError(w, "WhatsApp is unavailable", http.StatusServiceUnavailable)
-		case errors.Is(err, errPersistMessage):
-			writeJSONError(w, "failed to store message", http.StatusInternalServerError)
 		default:
 			writeJSONError(w, "failed to send message", http.StatusBadGateway)
 		}

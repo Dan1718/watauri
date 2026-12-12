@@ -1036,6 +1036,17 @@ func (s *UserDataStore) insertMessageContext(ctx context.Context, msg Message, i
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	return s.insertMessageLocked(ctx, msg, incrementUnread, false)
+}
+
+func (s *UserDataStore) persistOutgoing(ctx context.Context, msg Message) error {
+	s.mu.lockWriter(true)
+	defer s.mu.Unlock()
+	_, err := s.insertMessageLocked(ctx, msg, false, true)
+	return err
+}
+
+func (s *UserDataStore) insertMessageLocked(ctx context.Context, msg Message, incrementUnread, outgoing bool) (bool, error) {
 	start := time.Now()
 	epoch, err := timestampEpoch(msg.Timestamp)
 	if err != nil {
@@ -1075,6 +1086,13 @@ func (s *UserDataStore) insertMessageContext(ctx context.Context, msg Message, i
 	if err != nil {
 		tx.Rollback()
 		return false, err
+	}
+	// A live event or history import may already have inserted this ID.
+	if rows == 0 && outgoing {
+		if err := advanceOutgoingStatus(ctx, tx, msg.ID, msg.Status); err != nil {
+			tx.Rollback()
+			return false, err
+		}
 	}
 	if rows > 0 {
 		revision, err := nextMessageRevision(tx)
@@ -1529,6 +1547,28 @@ func nextMessageRevision(tx *sql.Tx) (int64, error) {
 	return revision, err
 }
 
+// Advance only. Receipts can arrive out of order or before the outgoing
+// writer finds a row that a live event or history import already inserted.
+func advanceOutgoingStatus(ctx context.Context, tx *sql.Tx, id, status string) error {
+	result, err := tx.ExecContext(ctx, `UPDATE messages SET status = ?
+		WHERE id = ? AND is_from_me = 1
+		AND (status = 'pending' OR (status = 'sent' AND ? IN ('delivered', 'read'))
+			OR (status = 'delivered' AND ? = 'read'))`, status, id, status, status)
+	if err != nil {
+		return err
+	}
+	rows, err := result.RowsAffected()
+	if err != nil || rows == 0 {
+		return err
+	}
+	revision, err := nextMessageRevision(tx)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE messages SET revision = ? WHERE id = ?`, revision, id)
+	return err
+}
+
 func (s *UserDataStore) UpdateMessageStatus(messageIDs []string, status string) error {
 	return s.UpdateMessageStatusContext(context.Background(), messageIDs, status)
 }
@@ -1543,23 +1583,9 @@ func (s *UserDataStore) UpdateMessageStatusContext(ctx context.Context, messageI
 		log.Printf("[store] UpdateMessageStatus begin tx error: %v (%v)", err, time.Since(start))
 		return err
 	}
-	stmt, err := tx.PrepareContext(ctx, `UPDATE messages SET status = ?, revision = ? WHERE id = ? AND is_from_me = 1 AND status != ?`)
-	if err != nil {
-		log.Printf("[store] UpdateMessageStatus prepare error: %v (%v)", err, time.Since(start))
-		tx.Rollback()
-		return err
-	}
-	defer stmt.Close()
-
+	defer tx.Rollback()
 	for _, id := range messageIDs {
-		revision, err := nextMessageRevision(tx)
-		if err != nil {
-			tx.Rollback()
-			return err
-		}
-		if _, err := stmt.ExecContext(ctx, status, revision, id, status); err != nil {
-			log.Printf("[store] UpdateMessageStatus exec for %s error: %v (%v)", id, err, time.Since(start))
-			tx.Rollback()
+		if err := advanceOutgoingStatus(ctx, tx, id, status); err != nil {
 			return err
 		}
 	}

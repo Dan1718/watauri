@@ -31,6 +31,10 @@ type traceSpanKey struct{}
 
 type traceRWMutex struct {
 	mu                     sync.RWMutex
+	writerMu               sync.Mutex
+	writerReady            sync.Cond
+	writerActive           bool
+	priorityWrites         int
 	readCount, readTotal   atomic.Int64
 	readMax                atomic.Int64
 	writeCount, writeTotal atomic.Int64
@@ -45,12 +49,33 @@ func recordMaximum(target *atomic.Int64, value int64) {
 	}
 }
 
-func (m *traceRWMutex) Lock() {
-	if !traceEnabled {
-		m.mu.Lock()
-		return
+func (m *traceRWMutex) Lock() { m.lockWriter(false) }
+
+// reservePriorityWrite keeps ordinary writers from taking the next turn
+// while an outgoing write is queued. It never waits for a store operation.
+func (m *traceRWMutex) reservePriorityWrite() {
+	m.writerMu.Lock()
+	m.priorityWrites++
+	m.writerMu.Unlock()
+}
+
+func (m *traceRWMutex) lockWriter(priority bool) {
+	var started time.Time
+	if traceEnabled {
+		started = time.Now()
 	}
-	started := time.Now()
+	m.writerMu.Lock()
+	if m.writerReady.L == nil {
+		m.writerReady.L = &m.writerMu
+	}
+	for m.writerActive || (!priority && m.priorityWrites > 0) {
+		m.writerReady.Wait()
+	}
+	if priority {
+		m.priorityWrites--
+	}
+	m.writerActive = true
+	m.writerMu.Unlock()
 	m.mu.Lock()
 	if traceEnabled {
 		wait := time.Since(started).Nanoseconds()
@@ -60,7 +85,13 @@ func (m *traceRWMutex) Lock() {
 	}
 }
 
-func (m *traceRWMutex) Unlock() { m.mu.Unlock() }
+func (m *traceRWMutex) Unlock() {
+	m.mu.Unlock()
+	m.writerMu.Lock()
+	m.writerActive = false
+	m.writerReady.Broadcast()
+	m.writerMu.Unlock()
+}
 
 func (m *traceRWMutex) RLock() {
 	if !traceEnabled {

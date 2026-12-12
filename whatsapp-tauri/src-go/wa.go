@@ -35,6 +35,7 @@ var (
 type WAManager struct {
 	client            *whatsmeow.Client
 	historyWrites     historyWritePriority
+	outgoing          outgoingQueue
 	status            string // "unauthenticated" | "connecting" | "connected"
 	authError         string
 	qrCode            string // base64 PNG data URL of the current QR
@@ -168,24 +169,31 @@ func newWAManager(store *UserDataStore) (*WAManager, error) {
 		case *events.Receipt:
 			log.Printf("[wa] Event: receipt type=%s ids=%v chat=%s sender=%s", v.Type, v.MessageIDs, v.Chat, v.Sender)
 			if len(v.MessageIDs) > 0 && wa.store != nil {
+				ids := v.MessageIDs
+				newStatus := "delivered"
+				if v.Type == "read" {
+					newStatus = "read"
+				}
+				if v.Type != "read-self" {
+					ids = wa.outgoing.captureReceipts(ids, newStatus)
+					if len(ids) == 0 {
+						break
+					}
+				}
 				chatJID := v.Chat.String()
 				if canonical, err := wa.store.CanonicalDirectChatJID(chatJID); err == nil {
 					chatJID = canonical
 				}
 				var err error
 				if v.Type == "read-self" {
-					_, err = wa.store.markChatRead(chatJID, v.MessageIDs, false, true)
+					_, err = wa.store.markChatRead(chatJID, ids, false, true)
 				} else {
-					newStatus := "delivered"
-					if v.Type == "read" {
-						newStatus = "read"
-					}
-					err = wa.store.UpdateMessageStatusContext(eventCtx, v.MessageIDs, newStatus)
+					err = wa.store.UpdateMessageStatusContext(eventCtx, ids, newStatus)
 				}
 				if err != nil {
 					log.Printf("[wa] Failed to update receipt status for %v: %v", v.MessageIDs, err)
 				} else {
-					publishRealtime(RealtimeEvent{Type: "receipt", ChatID: chatJID, MessageIDs: v.MessageIDs})
+					publishRealtime(RealtimeEvent{Type: "receipt", ChatID: chatJID, MessageIDs: ids})
 					if v.Type == "read-self" {
 						publishRealtime(RealtimeEvent{Type: "chat", ChatID: chatJID})
 					}
@@ -1042,7 +1050,7 @@ func (wa *WAManager) SendText(ctx context.Context, chatID, text, clientSendID st
 	wa.mu.RLock()
 	client := wa.client
 	wa.mu.RUnlock()
-	if client == nil {
+	if client == nil || wa.store == nil {
 		return Message{}, errWAUnavailable
 	}
 	id := client.GenerateMessageID()
@@ -1057,31 +1065,33 @@ func (wa *WAManager) SendText(ctx context.Context, chatID, text, clientSendID st
 		SenderID:      senderID,
 		Text:          text,
 		Timestamp:     time.Now().UTC().Format(time.RFC3339Nano),
-		Status:        "pending",
+		Status:        "sent",
 		IsFromMe:      true,
 		MentionedJIDs: []string{},
 	}
-	insertCtx, finishInsert := traceStart(ctx, "whatsapp.send_persist_pending", nil)
-	if err := wa.store.InsertMessageContext(insertCtx, message, false); err != nil {
-		finishInsert(err)
-		return Message{}, fmt.Errorf("%w: %v", errPersistMessage, err)
-	}
-	finishInsert(nil)
-	publishRealtime(RealtimeEvent{Type: "message", ChatID: chatID, MessageIDs: []string{message.ID}, ClientSendID: clientSendID})
+	return wa.dispatchOutgoing(ctx, message, func() (whatsmeow.SendResponse, error) {
+		return client.SendMessage(ctx, to, &waE2E.Message{Conversation: proto.String(text)}, whatsmeow.SendRequestExtra{ID: id})
+	})
+}
+
+func (wa *WAManager) dispatchOutgoing(ctx context.Context, message Message, send func() (whatsmeow.SendResponse, error)) (Message, error) {
+	write := wa.trackOutgoing(ctx, message)
 	sendStarted := time.Now()
-	if _, err := client.SendMessage(ctx, to, &waE2E.Message{Conversation: proto.String(text)}, whatsmeow.SendRequestExtra{ID: id}); err != nil {
-		traceEvent(ctx, "whatsapp.send_network", map[string]any{"duration_ns": time.Since(sendStarted).Nanoseconds(), "error": err.Error()})
+	response, err := send()
+	traceEvent(ctx, "whatsapp.send_network", map[string]any{
+		"duration_ns": time.Since(sendStarted).Nanoseconds(),
+		"queue_ns":    response.DebugTimings.Queue.Nanoseconds(),
+		"send_ns":     response.DebugTimings.Send.Nanoseconds(),
+		"response_ns": response.DebugTimings.Resp.Nanoseconds(),
+		"failed":      err != nil,
+	})
+	if err != nil {
+		wa.outgoing.mu.Lock()
+		delete(wa.outgoing.tracked, message.ID)
+		wa.outgoing.mu.Unlock()
 		return Message{}, fmt.Errorf("failed to send message: %w", err)
 	}
-	traceEvent(ctx, "whatsapp.send_network", map[string]any{"duration_ns": time.Since(sendStarted).Nanoseconds()})
-	message.Status = "sent"
-	statusCtx, finishStatus := traceStart(ctx, "whatsapp.send_persist_status", nil)
-	if err := wa.store.UpdateMessageStatusContext(statusCtx, []string{message.ID}, message.Status); err != nil {
-		finishStatus(err)
-		return Message{}, fmt.Errorf("%w: %v", errPersistMessage, err)
-	}
-	finishStatus(nil)
-	publishRealtime(RealtimeEvent{Type: "receipt", ChatID: chatID, MessageIDs: []string{message.ID}})
+	wa.enqueueOutgoing(write)
 	return message, nil
 }
 

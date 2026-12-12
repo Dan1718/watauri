@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -85,7 +86,12 @@ func TestWriteHistoryParticipantsKeepsHistoryInsertOnlyAndDepartures(t *testing.
 
 func benchmarkStore(b *testing.B) *UserDataStore {
 	b.Helper()
-	db, err := sql.Open("sqlite", ":memory:")
+	return benchmarkStoreWithDSN(b, ":memory:")
+}
+
+func benchmarkStoreWithDSN(b *testing.B, dsn string) *UserDataStore {
+	b.Helper()
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -115,9 +121,19 @@ func benchmarkMessages(i int, count int) []Message {
 }
 
 func BenchmarkHistoryMessagePersistence(b *testing.B) {
+	benchmarkHistoryMessagePersistence(b, benchmarkStore)
+}
+
+func BenchmarkHistoryMessagePersistenceOnDisk(b *testing.B) {
+	benchmarkHistoryMessagePersistence(b, func(b *testing.B) *UserDataStore {
+		return benchmarkStoreWithDSN(b, "file:"+filepath.Join(b.TempDir(), "userdata.db")+"?_pragma=journal_mode(WAL)")
+	})
+}
+
+func benchmarkHistoryMessagePersistence(b *testing.B, newStore func(*testing.B) *UserDataStore) {
 	const batchSize = 100
 	b.Run("per_message_transaction", func(b *testing.B) {
-		s := benchmarkStore(b)
+		s := newStore(b)
 		b.ReportAllocs()
 		b.ResetTimer()
 		for i := 0; i < b.N; i++ {
@@ -129,7 +145,7 @@ func BenchmarkHistoryMessagePersistence(b *testing.B) {
 		}
 	})
 	b.Run("conversation_batch", func(b *testing.B) {
-		s := benchmarkStore(b)
+		s := newStore(b)
 		b.ReportAllocs()
 		b.ResetTimer()
 		for i := 0; i < b.N; i++ {

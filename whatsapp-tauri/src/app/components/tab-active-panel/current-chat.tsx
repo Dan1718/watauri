@@ -807,7 +807,7 @@ export default function CurrentChat() {
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <div className="relative flex min-h-0 min-w-0 flex-1 flex-col items-center justify-end bg-[#161717] bg-[url('/background.webp')] bg-repeat">
           <MessageList
-            key={chatId}
+            key={`messages:${chatId}`}
             chatId={chatId}
             messages={messages}
             contacts={group?.contacts}
@@ -833,7 +833,7 @@ export default function CurrentChat() {
             </div>
           ) : (
             <Composer
-              key={chatId}
+              key={`composer:${chatId}`}
               chatId={chatId}
               sendMessage={sendMessage}
               canUseWhatsApp={canUseWhatsApp}

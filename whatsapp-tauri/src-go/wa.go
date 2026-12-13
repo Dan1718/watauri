@@ -8,7 +8,6 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
@@ -342,21 +341,11 @@ func (wa *WAManager) finishHistorySyncChunk(data *waHistorySync.HistorySync, chu
 }
 
 func (wa *WAManager) handleCurrentMessage(ctx context.Context, v *events.Message, syncTiming bool, started time.Time) bool {
+	waiting := time.Now()
 	wa.historyWrites.lockCurrent()
 	defer wa.historyWrites.unlock()
-	chatJID := v.Info.Chat.String()
-	canonicalChatJID, err := wa.store.CanonicalDirectChatJID(chatJID)
-	if err != nil {
-		log.Printf("[wa] Failed to canonicalize chat %s: %v", chatJID, err)
-		return false
-	}
-	placeholder := Chat{
-		ID: canonicalChatJID,
-	}
-	if err := wa.store.UpsertChat(placeholder); err != nil {
-		log.Printf("[wa] Failed to upsert placeholder chat %s: %v", canonicalChatJID, err)
-		return false
-	}
+	logSlowSyncWait("incoming_admission", time.Since(waiting))
+	// insertMessageLocked creates the chat in the same transaction as the message.
 	ok, inserted := wa.storeMessageEventContext(ctx, v, "live")
 	if ok && syncTiming {
 		log.Printf("[wa] message sync timing timestamp=%s handler=%v", v.Info.Timestamp.UTC().Format(time.RFC3339), time.Since(started))
@@ -404,7 +393,7 @@ func dumpHistorySync(data *waHistorySync.HistorySync) {
 	log.Printf("[wa] wrote history sync dump: %s", path)
 }
 
-// / Stores a parsed Message event and stores it. The caller is responsible for upserting the chat before calling.
+// storeMessageEvent reports whether the event was handled, including duplicates.
 func (wa *WAManager) storeMessageEvent(evt *events.Message, source string) bool {
 	ok, _ := wa.storeMessageEventContext(context.Background(), evt, source)
 	return ok
@@ -803,48 +792,6 @@ func groupParticipantJID(participant types.GroupParticipant) types.JID {
 	return types.JID{}
 }
 
-func (wa *WAManager) persistGroupParticipant(chatJID string, participant types.GroupParticipant, snapshotRevision *int64) bool {
-	wa.mu.RLock()
-	store := wa.store
-	wa.mu.RUnlock()
-	if store == nil {
-		return false
-	}
-
-	participantJID := groupParticipantJID(participant)
-	if participantJID.User == "" || participantJID.Server == "" {
-		return false
-	}
-	userID := participantJID.String()
-	if err := store.UpsertContact(User{
-		ID:       userID,
-		PushName: participant.DisplayName,
-	}); err != nil {
-		log.Printf("[wa] failed to upsert group participant contact %s: %v", userID, err)
-	} else {
-		go wa.fetchMissingAvatar(context.Background(), participantJID)
-	}
-	// Some snapshots carry the LID only in JID, not in the dedicated LID field.
-	lid := participant.LID
-	if lid.User == "" || lid.Server != types.HiddenUserServer {
-		lid = participant.JID
-	}
-	phone, phoneErr := normalizeParticipantJID(participant.PhoneNumber.String())
-	if lid.User != "" && lid.Server == types.HiddenUserServer && phoneErr == nil &&
-		strings.HasSuffix(phone, "@"+types.DefaultUserServer) {
-		if err := store.UpsertJIDMapping(lid.ToNonAD().String(), phone); err != nil {
-			log.Printf("[wa] failed to upsert group participant jid mapping %s -> %s: %v", lid, phone, err)
-		}
-	}
-	if err := store.writeParticipant(chatJID, userID, groupParticipantRank(participant), participantWrite{
-		source: participantSnapshot, snapshotRevision: snapshotRevision,
-	}); err != nil {
-		log.Printf("[wa] failed to upsert group participant %s in %s: %v", userID, chatJID, err)
-		return false
-	}
-	return true
-}
-
 func (wa *WAManager) SyncGroups(ctx context.Context) {
 	ctx, finish := traceStart(ctx, "whatsapp.sync_groups", nil)
 	defer func() { finish(nil) }()
@@ -863,7 +810,10 @@ func (wa *WAManager) SyncGroups(ctx context.Context) {
 		log.Printf("[wa] Failed to read participant revision: %v", err)
 		return
 	}
+	started := time.Now()
 	groups, err := client.GetJoinedGroups(ctx)
+	fetched := time.Now()
+	var stats rosterStats
 	if err != nil {
 		log.Printf("[wa] Failed to load joined groups: %v", err)
 		return
@@ -871,23 +821,34 @@ func (wa *WAManager) SyncGroups(ctx context.Context) {
 	groupsStored := 0
 	participantsStored := 0
 	groupsSkipped := 0
+	lastReport := fetched
+	report := func(state string) {
+		syncLog.Printf("[sync] groups %s groups=%d total=%d skipped=%d participants=%d unchanged=%d failed_members=%d batches=%d elapsed=%s fetch=%s write_wait=%s max_write_wait=%s",
+			state, groupsStored, len(groups), groupsSkipped, participantsStored, stats.unchanged, stats.failed, stats.batches,
+			time.Since(started).Round(time.Millisecond), fetched.Sub(started).Round(time.Millisecond),
+			stats.wait.Round(time.Millisecond), stats.maxWait.Round(time.Millisecond))
+	}
 
 	for _, group := range groups {
+		if time.Since(lastReport) >= 5*time.Second {
+			report("running")
+			lastReport = time.Now()
+		}
 		if group == nil || group.JID.User == "" || group.JID.Server == "" {
 			groupsSkipped++
 			continue
 		}
-		storedParticipants, err := wa.persistGroupInfoAtRevision(*group, &snapshotRevision)
+		storedParticipants, err := wa.persistGroupSnapshot(*group, &snapshotRevision, &stats)
+		participantsStored += storedParticipants
 		if err != nil {
 			log.Printf("[wa] failed to upsert synced group %s: %v", group.JID, err)
 			groupsSkipped++
 			continue
 		}
 		groupsStored++
-		participantsStored += storedParticipants
 	}
 
-	log.Printf("[wa] Group sync complete: groups=%d skipped=%d participants=%d total=%d", groupsStored, groupsSkipped, participantsStored, len(groups))
+	report("completed")
 }
 
 func (wa *WAManager) persistGroupInfo(group types.GroupInfo) (int, error) {
@@ -897,7 +858,11 @@ func (wa *WAManager) persistGroupInfo(group types.GroupInfo) (int, error) {
 }
 
 func (wa *WAManager) persistGroupInfoAtRevision(group types.GroupInfo, snapshotRevision *int64) (int, error) {
-	if group.JID.User == "" || group.JID.Server == "" {
+	return wa.persistGroupSnapshot(group, snapshotRevision, &rosterStats{})
+}
+
+func (wa *WAManager) persistGroupSnapshot(group types.GroupInfo, snapshotRevision *int64, stats *rosterStats) (int, error) {
+	if group.JID.User == "" || group.JID.Server != types.GroupServer {
 		return 0, fmt.Errorf("invalid group JID %s", group.JID)
 	}
 	chatJID := group.JID.ToNonAD().String()
@@ -910,23 +875,21 @@ func (wa *WAManager) persistGroupInfoAtRevision(group types.GroupInfo, snapshotR
 	if group.Name != "" {
 		chat.Name = &group.Name
 	}
-	if err := wa.store.UpsertChat(chat); err != nil {
-		return 0, err
-	}
-	go wa.fetchMissingAvatar(context.Background(), group.JID.ToNonAD())
-	if err := wa.store.UpsertGroupMetadata(chatJID, groupMetadataUpdateFromGroupInfo(group)); err != nil {
-		publishRealtime(RealtimeEvent{Type: "chat", ChatID: chatJID})
-		return 0, err
-	}
-
-	participantsStored := 0
-	for _, participant := range group.Participants {
-		if wa.persistGroupParticipant(chatJID, participant, snapshotRevision) {
-			participantsStored++
+	err := wa.writeHistoryMetadata(func() error {
+		if err := wa.store.UpsertChat(chat); err != nil {
+			return err
 		}
+		return wa.store.UpsertGroupMetadata(chatJID, groupMetadataUpdateFromGroupInfo(group))
+	})
+	defer publishRealtime(RealtimeEvent{Type: "chat", ChatID: chatJID})
+	if err != nil {
+		return 0, err
 	}
-	publishRealtime(RealtimeEvent{Type: "chat", ChatID: chatJID})
-	return participantsStored, nil
+	// Reconnect already runs the bounded avatar backfill after SyncContacts.
+	if snapshotRevision == nil {
+		go wa.fetchMissingAvatar(context.Background(), group.JID.ToNonAD())
+	}
+	return wa.persistRoster(chatJID, group.Participants, snapshotRevision, stats)
 }
 
 func (wa *WAManager) handleGroupInfoEvent(evt *events.GroupInfo) {

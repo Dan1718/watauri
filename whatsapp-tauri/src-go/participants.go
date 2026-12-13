@@ -151,21 +151,27 @@ func (s *UserDataStore) writeParticipant(chatJID, raw string, rank int, write pa
 		return err
 	}
 	defer tx.Rollback()
+	if err := writeParticipantTx(tx, group.ToNonAD().String(), user, rank, write); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func writeParticipantTx(tx *sql.Tx, chatJID, user string, rank int, write participantWrite) error {
 	var lid, phone string
-	err = tx.QueryRow(`SELECT lid_jid, phone_jid FROM jid_mappings WHERE lid_jid = ? OR phone_jid = ?`, user, user).Scan(&lid, &phone)
+	err := tx.QueryRow(`SELECT lid_jid, phone_jid FROM jid_mappings WHERE lid_jid = ? OR phone_jid = ?`, user, user).Scan(&lid, &phone)
 	if err != nil && err != sql.ErrNoRows {
 		// Mapping lookup must not prevent persisting a valid fallback identity.
 		log.Printf("[store] participant mapping lookup %s: %v", user, err)
 	}
 	if err == nil {
 		if mappedLID, mappedPhone, valid := normalizedParticipantMapping(lid, phone); valid {
-			if err := mergeParticipantAlias(tx, mappedLID, mappedPhone, group.ToNonAD().String()); err != nil {
+			if err := mergeParticipantAlias(tx, mappedLID, mappedPhone, chatJID); err != nil {
 				return err
 			}
 			user = mappedPhone
 		}
 	}
-	chatJID = group.ToNonAD().String()
 	if write.remove {
 		var revision int64
 		if err := tx.QueryRow(`UPDATE participant_revision SET revision = revision + 1 WHERE singleton = 1 RETURNING revision`).Scan(&revision); err != nil {
@@ -184,7 +190,7 @@ func (s *UserDataStore) writeParticipant(chatJID, raw string, rank int, write pa
 		}
 		if departureErr == nil && (write.source == participantHistory || write.source == participantRoleChange ||
 			(write.source == participantSnapshot && (write.snapshotRevision == nil || departureRevision > *write.snapshotRevision))) {
-			return tx.Commit()
+			return nil
 		}
 		if _, err := tx.Exec(`DELETE FROM participant_departures WHERE chat_jid = ? AND user_jid = ?`, chatJID, user); err != nil {
 			return err
@@ -193,7 +199,7 @@ func (s *UserDataStore) writeParticipant(chatJID, raw string, rank int, write pa
 		if _, err := tx.Exec(`INSERT INTO contacts (jid) VALUES (?) ON CONFLICT(jid) DO NOTHING`, user); err != nil {
 			return err
 		}
-		conflict := `DO UPDATE SET rank = excluded.rank, updated_at = excluded.updated_at`
+		conflict := `DO UPDATE SET rank = excluded.rank, updated_at = excluded.updated_at WHERE chat_participants.rank IS NOT excluded.rank`
 		if write.source == participantHistory {
 			conflict = `DO NOTHING`
 		}
@@ -204,7 +210,7 @@ func (s *UserDataStore) writeParticipant(chatJID, raw string, rank int, write pa
 	if err != nil {
 		return err
 	}
-	return tx.Commit()
+	return nil
 }
 
 type historyParticipant struct {

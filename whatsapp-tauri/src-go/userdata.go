@@ -774,6 +774,13 @@ func (s *UserDataStore) UpsertJIDMapping(lidJID, phoneJID string) error {
 	}
 	defer tx.Rollback()
 
+	if err := upsertJIDMappingTx(tx, lidJID, phoneJID, start); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func upsertJIDMappingTx(tx *sql.Tx, lidJID, phoneJID string, start time.Time) error {
 	if _, err := tx.Exec(`DELETE FROM jid_mappings WHERE lid_jid <> ? AND phone_jid = ?`, lidJID, phoneJID); err != nil {
 		log.Printf("[store] UpsertJIDMapping(%s -> %s) delete error: %v (%v)", lidJID, phoneJID, err, time.Since(start))
 		return err
@@ -783,7 +790,7 @@ func (s *UserDataStore) UpsertJIDMapping(lidJID, phoneJID string) error {
 		VALUES (?, ?, ?)
 		ON CONFLICT(lid_jid) DO UPDATE SET
 			phone_jid = excluded.phone_jid,
-			updated_at = excluded.updated_at`,
+			updated_at = excluded.updated_at WHERE jid_mappings.phone_jid IS NOT excluded.phone_jid`,
 		lidJID, phoneJID, start.Format(time.RFC3339),
 	); err != nil {
 		log.Printf("[store] UpsertJIDMapping(%s -> %s) error: %v (%v)", lidJID, phoneJID, err, time.Since(start))
@@ -792,11 +799,6 @@ func (s *UserDataStore) UpsertJIDMapping(lidJID, phoneJID string) error {
 	if err := mergeParticipantAlias(tx, lidJID, phoneJID, ""); err != nil {
 		return err
 	}
-	if err := tx.Commit(); err != nil {
-		log.Printf("[store] UpsertJIDMapping(%s -> %s) commit error: %v (%v)", lidJID, phoneJID, err, time.Since(start))
-		return err
-	}
-
 	return nil
 }
 
@@ -1113,9 +1115,10 @@ func (s *UserDataStore) InsertMessageContext(ctx context.Context, msg Message, i
 }
 
 func (s *UserDataStore) insertMessageContext(ctx context.Context, msg Message, incrementUnread bool) (bool, error) {
+	waiting := time.Now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-
+	logSlowSyncWait("message_store", time.Since(waiting))
 	return s.insertMessageLocked(ctx, msg, incrementUnread, false)
 }
 
@@ -1682,7 +1685,10 @@ func (s *UserDataStore) UpsertContact(contact User) error {
 
 	start := time.Now()
 	_, err := s.db.Exec(
-		`INSERT INTO contacts (jid, name, push_name, status) VALUES (?, ?, ?, ?) ON CONFLICT(jid) DO UPDATE SET name=COALESCE(NULLIF(EXCLUDED.name, ''), name), push_name=COALESCE(NULLIF(EXCLUDED.push_name, ''), push_name), status=COALESCE(NULLIF(EXCLUDED.status, ''), status)`,
+		`INSERT INTO contacts (jid, name, push_name, status) VALUES (?, ?, ?, ?) ON CONFLICT(jid) DO UPDATE SET name=COALESCE(NULLIF(EXCLUDED.name, ''), name), push_name=COALESCE(NULLIF(EXCLUDED.push_name, ''), push_name), status=COALESCE(NULLIF(EXCLUDED.status, ''), status)
+		WHERE (EXCLUDED.name <> '' AND name IS NOT EXCLUDED.name)
+		   OR (EXCLUDED.push_name <> '' AND push_name IS NOT EXCLUDED.push_name)
+		   OR (EXCLUDED.status <> '' AND status IS NOT EXCLUDED.status)`,
 		contact.ID, contact.Name, contact.PushName, contact.Status,
 	)
 	if err != nil {

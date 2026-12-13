@@ -232,6 +232,8 @@ Returns all chats for the authenticated user from local SQLite storage.
 - Contact enrichment is optional. Empty contact placeholders satisfy storage foreign keys. The frontend displays group participant names in saved-name, usable push-name, phone-number order and uses `Unknown contact` when no phone mapping exists; it does not display an unmapped LID as a contact name.
 - Live participant changes publish the existing chat-scoped SSE invalidation after persistence. History chunks use the existing chat/resync invalidations, including mapping-only chunks.
 - Live leaves atomically delete active membership and persist a group/participant departure marker in `participant_departures`. History and role-only events cannot restore departed members, including after restarts. An explicit live join clears the marker atomically with its participant upsert.
+- Reconnect processes up to 32 group members per transaction. Contacts, identity mappings and membership changes commit together. Exact matches skip writes. A constraint violation rolls the batch back and retries smaller batches to isolate the failed member. Other storage failures stop that group. Reconnect uses the existing bounded avatar backfill after contact sync. Unsolicited joins still request missing avatars on arrival.
+- Incoming messages take priority between roster batches and history writes. The message transaction creates a missing chat before inserting the message, so duplicates and unsupported events avoid a preliminary chat update.
 - Requested joined-group snapshots capture the durable `participant_revision` before the network request. A snapshot can restore an explicitly listed member only if their departure was already recorded when that request began. Departures processed while the snapshot was in flight remain protected. Unsolicited `JoinedGroup` snapshots lack this boundary and cannot clear departure markers. Snapshots never infer removals from omitted members.
 - Departure markers follow reliable LID/phone mappings, including mappings learned later. Startup migration also reconciles participant aliases already stored by older versions. When previously unmapped aliases have contradictory membership evidence, a departure wins conservatively until a known rejoin or eligible snapshot. Markers are not time-expired; they are removed on confirmed restoration or deletion of the group.
 - Limitations: history is partial; existing ranks are intentionally not refreshed from history. In-flight snapshot protection covers departures, not all rank updates or out-of-order live events. Unknown identity mappings, missed events, and incomplete snapshots still prevent a guaranteed complete current roster. Departure markers protect observed leaves only; older versions did not retain departures, so those cannot be reconstructed on upgrade.
@@ -764,6 +766,17 @@ are excluded from message counts. History updates after each batch and reports
 the chunk's supplied progress, queued chunks, parse time and persistence time
 (including write waits). These timings exclude download and decoding.
 
+
+The same log reports group sync progress between groups at five-second intervals
+and at completion. Elapsed time includes the network fetch. `unchanged` counts
+exact member matches and `failed_members` counts isolated constraint failures.
+`write_wait` and `max_write_wait` measure total and maximum roster batch wait
+for background admission and the store writer lock. Individual waits of at
+least 100 ms use `slow_lock` with `incoming_admission` or `message_store`.
+
+Run `go test -run '^$' -bench '^BenchmarkReconnectRoster$' -benchtime=3x -count=3`
+in `whatsapp-tauri/src-go` to time reapplying an unchanged 200-member group
+snapshot on a temporary WAL database. This excludes WhatsApp delivery.
 
 Set `WATAURI_LOG_SYNC_TIMING=1` in the Go backend's environment before starting it.
 The logs then include offline sync preview and completion counts, message timestamps

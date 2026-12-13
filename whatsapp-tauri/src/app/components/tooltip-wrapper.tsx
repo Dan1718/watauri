@@ -46,8 +46,8 @@ export default function TooltipWrapper({
       className={`${
         isProfile ? "p-1" : "p-2"
       } flex justify-center items-center ${
-        selected ? "bg-gray-700/90" : "bg-transparent"
-      } hover:bg-gray-700/90 rounded-full outline-none cursor-pointer relative`}
+        selected ? "bg-[#343535]" : "bg-transparent"
+      } hover:bg-[#343535] rounded-full outline-none cursor-pointer relative`}
       onClick={onClick}
       onMouseOver={() => setIsHovering(true)}
       onMouseLeave={() => setIsHovering(false)}

@@ -9,6 +9,7 @@ const sizes = {
   10: ["w-10 h-10", 40],
   11: ["w-11 h-11", 44],
   12: ["w-12 h-12", 48],
+  13: ["size-13", 52],
   24: ["w-24 h-24", 96],
 } as const;
 
@@ -37,11 +38,11 @@ export default function Profile({
     if (url && url.length > 0) {
       return (
         <div
-          className={`${sizeClass} bg-amber-300 flex justify-center items-center`}
+          className={`${sizeClass} bg-[#343535] flex justify-center items-center`}
         >
           <Image
             src={thumbnailUrl(url, pixels * 2)}
-            className={sizeClass}
+            className={`${sizeClass} object-cover`}
             height={pixels}
             width={pixels}
             alt="profile"
@@ -52,7 +53,7 @@ export default function Profile({
       );
     }
     return (
-      <div className="w-full h-full bg-gray-400 overflow-hidden flex justify-center items-center">
+      <div className="w-full h-full bg-[#454646] overflow-hidden flex justify-center items-center">
         <UserIcon className={`text-white size-8`} weight="fill" />
       </div>
     );
@@ -60,7 +61,7 @@ export default function Profile({
 
   return (
     <section
-      className={`${sizeClass} overflow-hidden relative flex justify-center items-center rounded-full cursor-pointer`}
+      className={`${sizeClass} shrink-0 overflow-hidden relative flex justify-center items-center rounded-full cursor-pointer`}
     >
       {children ?? renderAvatar()}
     </section>

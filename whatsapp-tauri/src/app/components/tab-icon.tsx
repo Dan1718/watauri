@@ -29,7 +29,7 @@ export default function TabIcon({ tab }: { tab?: string }) {
   return (
     <Component
       className={`size-6 ${
-        selectedTab === tab ? "text-white" : "text-gray-400"
+        selectedTab === tab ? "text-white" : "text-white/60"
       }`}
       weight={selectedTab === tab && tab !== "status" ? "fill" : "bold"}
     />

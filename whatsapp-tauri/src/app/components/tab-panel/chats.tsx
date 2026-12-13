@@ -5,6 +5,7 @@ import {
   XIcon,
 } from "@phosphor-icons/react";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
+import SyncIndicator from "./sync-indicator";
 import TooltipWrapper from "../tooltip-wrapper";
 import { useNewChat } from "@/app/hooks/use-new-chat";
 import { useChats } from "@/app/hooks/use-chats";
@@ -510,6 +511,7 @@ function Chats({ selectedTab }: { selectedTab: string }) {
           ))}
         </div>
       </section>
+      <SyncIndicator />
       <section className="flex min-h-0 w-full flex-1 flex-col overflow-hidden">
         <ChatList
           chats={matchingChats}

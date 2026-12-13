@@ -22,6 +22,7 @@ func openSyncLog() {
 }
 
 type syncMeter struct {
+	notify                 func(string, SyncMetrics)
 	mu                     sync.Mutex
 	label                  string
 	start, last            time.Time
@@ -44,6 +45,9 @@ func (m *syncMeter) begin(label string, queue *historyQueue, progress uint32) {
 	m.seen, m.stored, m.previous = 0, 0, 0
 	m.parse, m.persist = 0, 0
 	syncLog.Printf("[sync] %s started", label)
+	if m.notify != nil {
+		m.notify("running", SyncMetrics{})
+	}
 	m.schedule()
 }
 
@@ -87,6 +91,10 @@ func (m *syncMeter) end(state string) {
 func (m *syncMeter) report(state string, now time.Time) {
 	elapsed := now.Sub(m.start)
 	interval := now.Sub(m.last)
+	rate := float64(m.seen-m.previous) / max(interval.Seconds(), 1e-9)
+	if m.notify != nil {
+		m.notify(state, SyncMetrics{Processed: m.seen, ElapsedSeconds: int(elapsed.Seconds()), MessagesPerSecond: rate})
+	}
 	extra := ""
 	if m.queue != nil {
 		m.queue.ready.L.Lock()
@@ -94,6 +102,6 @@ func (m *syncMeter) report(state string, now time.Time) {
 		m.queue.ready.L.Unlock()
 		extra = fmt.Sprintf(" progress=%d%% queued=%d parse=%s persist=%s", m.progress, pending, m.parse.Round(time.Millisecond), m.persist.Round(time.Millisecond))
 	}
-	syncLog.Printf("[sync] %s %s elapsed=%s processed=%d stored=%d skipped=%d msg_per_sec=%.2f avg_msg_per_sec=%.2f%s", m.label, state, elapsed.Round(time.Millisecond), m.seen, m.stored, m.seen-m.stored, float64(m.seen-m.previous)/max(interval.Seconds(), 1e-9), float64(m.seen)/max(elapsed.Seconds(), 1e-9), extra)
+	syncLog.Printf("[sync] %s %s elapsed=%s processed=%d stored=%d skipped=%d msg_per_sec=%.2f avg_msg_per_sec=%.2f%s", m.label, state, elapsed.Round(time.Millisecond), m.seen, m.stored, m.seen-m.stored, rate, float64(m.seen)/max(elapsed.Seconds(), 1e-9), extra)
 	m.previous, m.last = m.seen, now
 }

@@ -16,21 +16,29 @@ const (
 	historySyncFlushInterval = time.Minute
 )
 
+type SyncMetrics struct {
+	Processed         int     `json:"processed"`
+	ElapsedSeconds    int     `json:"elapsedSeconds"`
+	MessagesPerSecond float64 `json:"messagesPerSecond"`
+}
+
 type RealtimeEvent struct {
-	Type         string   `json:"type"`
-	ChatID       string   `json:"chatId,omitempty"`
-	MessageIDs   []string `json:"messageIds,omitempty"`
-	ClientSendID string   `json:"clientSendId,omitempty"`
-	Incoming     bool     `json:"incoming,omitempty"`
-	Progress     *int     `json:"progress,omitempty"`
-	SyncType     string   `json:"syncType,omitempty"`
+	SyncState    string       `json:"syncState,omitempty"`
+	Metrics      *SyncMetrics `json:"metrics,omitempty"`
+	Type         string       `json:"type"`
+	ChatID       string       `json:"chatId,omitempty"`
+	MessageIDs   []string     `json:"messageIds,omitempty"`
+	ClientSendID string       `json:"clientSendId,omitempty"`
+	Incoming     bool         `json:"incoming,omitempty"`
+	Progress     *int         `json:"progress,omitempty"`
+	SyncType     string       `json:"syncType,omitempty"`
 }
 
 type EventHub struct {
 	mu           sync.RWMutex
 	subscribers  map[chan RealtimeEvent]struct{}
 	syncTypes    map[string]struct{}
-	syncProgress map[string]int
+	syncProgress map[string]RealtimeEvent
 	pending      bool
 	flushTimer   *time.Timer
 }
@@ -41,7 +49,7 @@ func NewEventHub() *EventHub {
 	return &EventHub{
 		subscribers:  make(map[chan RealtimeEvent]struct{}),
 		syncTypes:    make(map[string]struct{}),
-		syncProgress: make(map[string]int),
+		syncProgress: make(map[string]RealtimeEvent),
 	}
 }
 
@@ -54,9 +62,10 @@ func (h *EventHub) BeginHistorySync(syncType string) {
 	}
 	wasActive := len(h.syncTypes) > 0
 	h.syncTypes[syncType] = struct{}{}
-	h.syncProgress[syncType] = 0
 	zero := 0
-	h.publishLocked(RealtimeEvent{Type: "sync", Progress: &zero, SyncType: syncType})
+	event := RealtimeEvent{Type: "sync", Progress: &zero, SyncType: syncType}
+	h.syncProgress[syncType] = event
+	h.publishLocked(event)
 	if !wasActive {
 		h.flushTimer = time.AfterFunc(historySyncFlushInterval, h.flushDuringHistorySync)
 	}
@@ -98,9 +107,8 @@ func (h *EventHub) Subscribe() (<-chan RealtimeEvent, func()) {
 	ch := make(chan RealtimeEvent, realtimeClientBuffer)
 	h.mu.Lock()
 	h.subscribers[ch] = struct{}{}
-	for syncType, progress := range h.syncProgress {
-		progress := progress
-		ch <- RealtimeEvent{Type: "sync", Progress: &progress, SyncType: syncType}
+	for _, event := range h.syncProgress {
+		ch <- event
 	}
 	h.mu.Unlock()
 
@@ -122,11 +130,11 @@ func (h *EventHub) Publish(event RealtimeEvent) {
 	}
 	started := time.Now()
 	h.mu.Lock()
-	if event.Type == "sync" && event.SyncType != "" && event.Progress != nil {
-		if *event.Progress >= 100 {
+	if event.Type == "sync" && event.SyncType != "" {
+		if (event.Progress != nil && *event.Progress >= 100) || (event.SyncState != "" && event.SyncState != "running") {
 			delete(h.syncProgress, event.SyncType)
 		} else {
-			h.syncProgress[event.SyncType] = *event.Progress
+			h.syncProgress[event.SyncType] = event
 		}
 	}
 	if len(h.syncTypes) > 0 && isInvalidationEvent(event.Type) && !event.Incoming {
@@ -163,7 +171,10 @@ func (h *EventHub) publishLocked(event RealtimeEvent) {
 				select {
 				case <-ch:
 				default:
-					ch <- RealtimeEvent{Type: "resync"}
+					ch <- RealtimeEvent{Type: "resync", SyncState: "reset"}
+					for _, snapshot := range h.syncProgress {
+						ch <- snapshot
+					}
 					goto nextSubscriber
 				}
 			}

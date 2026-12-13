@@ -190,3 +190,13 @@ button.selected-filter:not(:disabled):hover {
 .scrollbar-hide::-webkit-scrollbar {
   display: none; /* Chrome, Safari, and Opera */
 }
+
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes sync-sweep {
+    from { transform: translateX(0); }
+    to { transform: translateX(200%); }
+  }
+  .sync-indeterminate {
+    animation: sync-sweep 1.4s ease-in-out infinite alternate;
+  }
+}

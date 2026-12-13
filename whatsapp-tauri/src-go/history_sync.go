@@ -45,10 +45,7 @@ func newHistoryQueue(wa *WAManager, syncTiming bool) *historyQueue {
 			q.pending = q.pending[1:]
 			q.ready.L.Unlock()
 
-			var meter syncMeter
-			meter.begin(fmt.Sprintf("history type=%s chunk=%d", next.data.GetSyncType(), next.data.GetChunkOrder()), q, next.data.GetProgress())
-			wa.processHistoryChunk(next.data, syncTiming, &meter)
-			meter.end("chunk_completed")
+			wa.processHistoryChunk(next.data, syncTiming, q)
 
 			q.ready.L.Lock()
 			q.bytes -= next.size
@@ -116,8 +113,18 @@ func (wa *WAManager) writeHistoryMetadata(write func() error) error {
 	return write()
 }
 
-func (wa *WAManager) processHistoryChunk(data *waHistorySync.HistorySync, syncTiming bool, meter *syncMeter) {
-	wa.beginHistorySync(data)
+func (wa *WAManager) processHistoryChunk(data *waHistorySync.HistorySync, syncTiming bool, queue *historyQueue) {
+	base := wa.beginHistorySync(data)
+	meter := syncMeter{notify: func(state string, metrics SyncMetrics) {
+		progress := int(base.progress)
+		if state == "chunk_completed" {
+			progress = max(progress, int(data.GetProgress()))
+		}
+		metrics.Processed += base.messagesSeen
+		metrics.ElapsedSeconds = int(time.Since(base.startedAt).Seconds())
+		publishRealtime(RealtimeEvent{Type: "sync", SyncType: data.GetSyncType().String(), Progress: &progress, Metrics: &metrics})
+	}}
+	meter.begin(fmt.Sprintf("history type=%s chunk=%d", data.GetSyncType(), data.GetChunkOrder()), queue, data.GetProgress())
 	ctx, finishChunk := traceStart(wa.historySyncTraceContext(data.GetSyncType().String()), "history_sync.chunk", map[string]any{
 		"sync_type": data.GetSyncType().String(), "progress": data.GetProgress(), "conversation_count": len(data.GetConversations()),
 	})
@@ -312,6 +319,7 @@ func (wa *WAManager) processHistoryChunk(data *waHistorySync.HistorySync, syncTi
 			data.GetSyncType(), data.GetChunkOrder(), total, parseTime, persistTime, total-parseTime-persistTime)
 	}
 	go wa.SyncContacts(ctx)
+	meter.end("chunk_completed")
 	wa.finishHistorySyncChunk(data, historySyncStats{
 		conversationsSeen: conversationsSeen, conversationsStored: conversationsStored, conversationsSkipped: conversationsSkipped,
 		messagesSeen: messagesSeen, messagesStored: messagesStored, messagesSkipped: messagesSkipped,
@@ -320,8 +328,6 @@ func (wa *WAManager) processHistoryChunk(data *waHistorySync.HistorySync, syncTi
 	})
 	log.Printf("[wa] historySync done type=%v chunk=%d progress=%d conversationsSeen=%d conversationsStored=%d conversationsSkipped=%d messagesSeen=%d messagesStored=%d messagesSkipped=%d",
 		data.GetSyncType(), data.GetChunkOrder(), data.GetProgress(), conversationsSeen, conversationsStored, conversationsSkipped, messagesSeen, messagesStored, messagesSkipped)
-	progress := int(data.GetProgress())
-	publishRealtime(RealtimeEvent{Type: "sync", Progress: &progress, SyncType: data.GetSyncType().String()})
 	if messagesStored > 0 || conversationsStored > 0 {
 		publishRealtime(RealtimeEvent{Type: "resync"})
 	} else if conversationsStored > 0 || pushnamesStored > 0 || inlineContactsStored > 0 || jidMappingsStored > 0 {

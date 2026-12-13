@@ -178,6 +178,15 @@ Development convenience endpoint. Disconnects and deletes the stored whatsmeow d
 
 ### `GET /api/chats`
 
+The sidebar uses `GET /api/chats?summary=1` to skip group rosters. Repeat
+`id` up to 200 times to fetch only the affected chats, for example
+`/api/chats?summary=1&id=123%40g.us`. Unknown IDs return no rows. Opening a
+group requests `/api/chats?id=123%40g.us` with participants. Omitting all
+parameters preserves the full response. A SQLite read transaction keeps the
+list and its contact lookups consistent while WAL writes proceed independently
+of the application store mutex.
+
+
 Returns all chats for the authenticated user from local SQLite storage.
 
 **Response `200`**
@@ -568,7 +577,7 @@ data: {"type":"resync"}
 - The frontend shows the active history-sync progress in a top-of-window progress bar. Progress is removed when that sync reports 100%.
 - The initial message invalidation emitted for a text send includes `clientSendId` when the request supplied one, allowing the sender to reconcile its optimistic row with the persisted message ID.
 - EventSource reconnects automatically. On each connection/reconnection, the frontend refreshes current state through existing APIs.
-- Message and receipt events identify the affected chat and message IDs; the active conversation refetches changes using its revision cursor. The sidebar refreshes from `GET /api/chats`.
+- Message and receipt events identify the affected chat and message IDs; the active conversation refetches changes using its revision cursor. The sidebar batches affected IDs during an in-flight refresh. Reconnects, unscoped invalidations and resyncs refresh all summaries.
 - Chat invalidations may include a chat ID. During history sync, changed data is represented by the coalesced global `resync` invalidation.
 - Contact avatar updates/removals emit `contact`, prompting the contact list to refetch `/api/contacts`.
 - A slow client's bounded queue is replaced with a `resync` event rather than blocking WhatsApp event processing.
@@ -741,6 +750,20 @@ These are common statuses, not an exhaustive mapping. For example, invalid curso
 3. **Phase 5** — FTS5 storage/query code exists, but there is no search HTTP endpoint; custom groups and bulk actions are not implemented.
 
 ## Catch-up diagnostics
+
+The backend appends aggregate progress to `sync-progress.log` alongside the
+databases and also logs to stderr. In development, follow it with
+`tail -f ~/.local/share/watauri-dev/sync-progress.log`. It contains no message
+text or chat IDs. Offline catch-up runs from preview to completion. History
+reports each chunk separately and includes a cumulative summary when a sync
+type reaches 100%. Every five seconds during processing and at completion,
+`msg_per_sec` counts processed messages since the previous sample and
+`avg_msg_per_sec` averages over the run or chunk. Stored counts new inserts.
+Skipped includes duplicates, unsupported messages and failures. Receipts
+are excluded from message counts. History updates after each batch and reports
+the chunk's supplied progress, queued chunks, parse time and persistence time
+(including write waits). These timings exclude download and decoding.
+
 
 Set `WATAURI_LOG_SYNC_TIMING=1` in the Go backend's environment before starting it.
 The logs then include offline sync preview and completion counts, message timestamps

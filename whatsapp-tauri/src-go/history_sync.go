@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"log"
 	"slices"
 	"strings"
@@ -44,7 +45,10 @@ func newHistoryQueue(wa *WAManager, syncTiming bool) *historyQueue {
 			q.pending = q.pending[1:]
 			q.ready.L.Unlock()
 
-			wa.processHistoryChunk(next.data, syncTiming)
+			var meter syncMeter
+			meter.begin(fmt.Sprintf("history type=%s chunk=%d", next.data.GetSyncType(), next.data.GetChunkOrder()), q, next.data.GetProgress())
+			wa.processHistoryChunk(next.data, syncTiming, &meter)
+			meter.end("chunk_completed")
 
 			q.ready.L.Lock()
 			q.bytes -= next.size
@@ -112,7 +116,7 @@ func (wa *WAManager) writeHistoryMetadata(write func() error) error {
 	return write()
 }
 
-func (wa *WAManager) processHistoryChunk(data *waHistorySync.HistorySync, syncTiming bool) {
+func (wa *WAManager) processHistoryChunk(data *waHistorySync.HistorySync, syncTiming bool, meter *syncMeter) {
 	wa.beginHistorySync(data)
 	ctx, finishChunk := traceStart(wa.historySyncTraceContext(data.GetSyncType().String()), "history_sync.chunk", map[string]any{
 		"sync_type": data.GetSyncType().String(), "progress": data.GetProgress(), "conversation_count": len(data.GetConversations()),
@@ -279,14 +283,20 @@ func (wa *WAManager) processHistoryChunk(data *waHistorySync.HistorySync, syncTi
 					historyPushNames[evt.Info.Sender.String()] = evt.Info.PushName
 				}
 			}
-			parseTime += time.Since(phaseStarted)
+			batchParse := time.Since(phaseStarted)
+			parseTime += batchParse
 			phaseStarted = time.Now()
 			wa.historyWrites.lockHistory()
 			insertCtx, finishInsert := traceStart(ctx, "history_sync.insert_messages", map[string]any{"count": len(historyMessages)})
 			inserted, err := wa.store.InsertHistoryMessagesContext(insertCtx, historyMessages, historyPushNames)
 			finishInsert(err)
 			wa.historyWrites.unlock()
-			persistTime += time.Since(phaseStarted)
+			batchPersist := time.Since(phaseStarted)
+			persistTime += batchPersist
+			if err != nil {
+				inserted = 0
+			}
+			meter.add(end-start, inserted, batchParse, batchPersist)
 			if err != nil {
 				log.Printf("[wa] failed to persist history messages for %s: %v", chatJID, err)
 				messagesSkipped += len(historyMessages)

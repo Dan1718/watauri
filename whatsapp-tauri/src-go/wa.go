@@ -114,6 +114,7 @@ func newWAManager(store *UserDataStore) (*WAManager, error) {
 		return nil, fmt.Errorf("prepare cache ownership: %w", err)
 	}
 	syncTiming := os.Getenv("WATAURI_LOG_SYNC_TIMING") == "1"
+	var offline syncMeter
 	history := newHistoryQueue(wa, syncTiming)
 	client.AddEventHandler(func(evt interface{}) {
 		eventCtx, finishEventTrace := traceStart(context.Background(), "whatsapp.event", map[string]any{"type": fmt.Sprintf("%T", evt)})
@@ -134,6 +135,7 @@ func newWAManager(store *UserDataStore) (*WAManager, error) {
 		case *events.Connected:
 			wa.onConnected(eventCtx)
 		case *events.Disconnected:
+			offline.end("disconnected")
 			wa.mu.Lock()
 			if wa.paired && wa.status != "client_outdated" {
 				wa.status = "offline"
@@ -150,10 +152,12 @@ func newWAManager(store *UserDataStore) (*WAManager, error) {
 			wa.mu.Unlock()
 			log.Printf("[wa] Client version rejected by WhatsApp: %s", clientOutdatedError)
 		case *events.OfflineSyncPreview:
+			offline.begin(fmt.Sprintf("offline expected_messages=%d expected_receipts=%d", v.Messages, v.Receipts), nil, 0)
 			if syncTiming {
 				log.Printf("[wa] offline sync preview total=%d messages=%d receipts=%d", v.Total, v.Messages, v.Receipts)
 			}
 		case *events.OfflineSyncCompleted:
+			offline.end("completed")
 			if syncTiming {
 				log.Printf("[wa] offline sync completed count=%d", v.Count)
 			}
@@ -167,7 +171,8 @@ func newWAManager(store *UserDataStore) (*WAManager, error) {
 				break
 			}
 
-			wa.handleCurrentMessage(eventCtx, v, syncTiming, started)
+			inserted := wa.handleCurrentMessage(eventCtx, v, syncTiming, started)
+			offline.add(1, boolToInt(inserted), 0, 0)
 		case *events.Receipt:
 			log.Printf("[wa] Event: receipt type=%s ids=%v chat=%s sender=%s", v.Type, v.MessageIDs, v.Chat, v.Sender)
 			if len(v.MessageIDs) > 0 && wa.store != nil {
@@ -232,6 +237,7 @@ func newWAManager(store *UserDataStore) (*WAManager, error) {
 				}
 			}
 		case *events.LoggedOut:
+			offline.end("logged_out")
 			wa.endSession()
 			log.Println("[wa] Logged out (session revoked)")
 		default:
@@ -325,34 +331,37 @@ func (wa *WAManager) finishHistorySyncChunk(data *waHistorySync.HistorySync, chu
 	wa.historySyncMu.Unlock()
 	realtimeHub.EndHistorySync(syncType)
 
-	log.Printf("[wa] history sync completed type=%s chunks=%d progress=%d conversations=%d stored=%d skipped=%d messages=%d stored=%d skipped=%d pushnames=%d/%d jidMappings=%d/%d skipped=%d duration=%s",
+	elapsed := time.Since(done.startedAt)
+	syncLog.Printf("[wa] history sync completed type=%s chunks=%d progress=%d conversations=%d stored=%d skipped=%d messages=%d stored=%d skipped=%d pushnames=%d/%d jidMappings=%d/%d skipped=%d duration=%s avg_msg_per_sec=%.2f",
 		syncType, done.chunks, done.progress,
 		done.conversationsSeen, done.conversationsStored, done.conversationsSkipped,
 		done.messagesSeen, done.messagesStored, done.messagesSkipped,
 		done.pushnamesStored, done.pushnamesSeen,
 		done.jidMappingsStored, done.jidMappingsSeen, done.jidMappingsSkipped,
-		time.Since(done.startedAt).Round(time.Millisecond))
+		elapsed.Round(time.Millisecond), float64(done.messagesSeen)/max(elapsed.Seconds(), 1e-9))
 }
 
-func (wa *WAManager) handleCurrentMessage(ctx context.Context, v *events.Message, syncTiming bool, started time.Time) {
+func (wa *WAManager) handleCurrentMessage(ctx context.Context, v *events.Message, syncTiming bool, started time.Time) bool {
 	wa.historyWrites.lockCurrent()
 	defer wa.historyWrites.unlock()
 	chatJID := v.Info.Chat.String()
 	canonicalChatJID, err := wa.store.CanonicalDirectChatJID(chatJID)
 	if err != nil {
 		log.Printf("[wa] Failed to canonicalize chat %s: %v", chatJID, err)
-		return
+		return false
 	}
 	placeholder := Chat{
 		ID: canonicalChatJID,
 	}
 	if err := wa.store.UpsertChat(placeholder); err != nil {
 		log.Printf("[wa] Failed to upsert placeholder chat %s: %v", canonicalChatJID, err)
-		return
+		return false
 	}
-	if wa.storeMessageEventContext(ctx, v, "live") && syncTiming {
+	ok, inserted := wa.storeMessageEventContext(ctx, v, "live")
+	if ok && syncTiming {
 		log.Printf("[wa] message sync timing timestamp=%s handler=%v", v.Info.Timestamp.UTC().Format(time.RFC3339), time.Since(started))
 	}
+	return inserted
 }
 
 func dumpHistorySync(data *waHistorySync.HistorySync) {
@@ -397,14 +406,15 @@ func dumpHistorySync(data *waHistorySync.HistorySync) {
 
 // / Stores a parsed Message event and stores it. The caller is responsible for upserting the chat before calling.
 func (wa *WAManager) storeMessageEvent(evt *events.Message, source string) bool {
-	return wa.storeMessageEventContext(context.Background(), evt, source)
+	ok, _ := wa.storeMessageEventContext(context.Background(), evt, source)
+	return ok
 }
 
-func (wa *WAManager) storeMessageEventContext(ctx context.Context, evt *events.Message, source string) bool {
+func (wa *WAManager) storeMessageEventContext(ctx context.Context, evt *events.Message, source string) (bool, bool) {
 	ourMsg, ok := messageFromEvent(evt)
 	if !ok {
 		log.Printf("[wa] Skipping message %s: empty text, no media (reaction/receipt)", evt.Info.ID)
-		return false
+		return false, false
 	}
 	ctx, finish := traceStart(ctx, "whatsapp.persist_message", map[string]any{"source": source, "text_bytes": len(ourMsg.Text), "media_type": ourMsg.MediaType, "from_me": ourMsg.IsFromMe})
 	defer func() { finish(nil) }()
@@ -414,7 +424,7 @@ func (wa *WAManager) storeMessageEventContext(ctx context.Context, evt *events.M
 		canonicalChatJID, err := wa.store.CanonicalDirectChatJID(ourMsg.ChatJID)
 		if err != nil {
 			log.Printf("[wa] Failed to canonicalize message chat %s: %v", ourMsg.ChatJID, err)
-			return false
+			return false, false
 		}
 		ourMsg.ChatJID = canonicalChatJID
 	}
@@ -426,12 +436,12 @@ func (wa *WAManager) storeMessageEventContext(ctx context.Context, evt *events.M
 	inserted, err := wa.store.insertMessageContext(ctx, ourMsg, source == "live")
 	if err != nil {
 		log.Printf("[wa] Failed to store message %s: %v", evt.Info.ID, err)
-		return false
+		return false, false
 	}
 	if source == "live" && inserted {
 		publishRealtime(RealtimeEvent{Type: "message", ChatID: ourMsg.ChatJID, MessageIDs: []string{ourMsg.ID}, Incoming: !ourMsg.IsFromMe && ourMsg.ChatJID != types.StatusBroadcastJID.String()})
 	}
-	return true
+	return true, inserted
 }
 
 func messageFromEvent(evt *events.Message) (Message, bool) {

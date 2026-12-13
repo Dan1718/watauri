@@ -636,10 +636,14 @@ func (s *UserDataStore) resolveContactLocked(jid string) (User, bool, error) {
 }
 
 func (s *UserDataStore) resolveContactContextLocked(ctx context.Context, jid string) (User, bool, error) {
+	return resolveChatContact(ctx, s.db, jid)
+}
+
+func resolveChatContact(ctx context.Context, db chatReader, jid string) (User, bool, error) {
 	candidates := []string{jid}
 	if strings.HasSuffix(jid, "@lid") {
 		var phoneJID string
-		err := s.db.QueryRowContext(ctx,
+		err := db.QueryRowContext(ctx,
 			`SELECT phone_jid FROM jid_mappings WHERE lid_jid = ?`,
 			jid,
 		).Scan(&phoneJID)
@@ -651,7 +655,7 @@ func (s *UserDataStore) resolveContactContextLocked(ctx context.Context, jid str
 		}
 	} else if strings.HasSuffix(jid, "@s.whatsapp.net") {
 		var lidJID string
-		err := s.db.QueryRowContext(ctx,
+		err := db.QueryRowContext(ctx,
 			`SELECT lid_jid FROM jid_mappings WHERE phone_jid = ?`,
 			jid,
 		).Scan(&lidJID)
@@ -668,7 +672,7 @@ func (s *UserDataStore) resolveContactContextLocked(ctx context.Context, jid str
 	for _, candidate := range candidates {
 		var contact User
 		var name, avatar, pushName, status sql.NullString
-		err := s.db.QueryRowContext(ctx,
+		err := db.QueryRowContext(ctx,
 			`SELECT jid, name, avatar, push_name, status FROM contacts WHERE jid = ?`,
 			candidate,
 		).Scan(&contact.ID, &name, &avatar, &pushName, &status)
@@ -801,11 +805,23 @@ func (s *UserDataStore) GetChats() ([]Chat, error) {
 }
 
 func (s *UserDataStore) GetChatsContext(ctx context.Context) ([]Chat, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	return s.queryChats(ctx, nil, true)
+}
 
+type chatReader interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func (s *UserDataStore) queryChats(ctx context.Context, ids []string, participants bool) ([]Chat, error) {
+	// One SQLite snapshot keeps related reads consistent while WAL writers proceed.
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
 	start := time.Now()
-	rows, err := s.db.QueryContext(ctx, `SELECT
+	query := `SELECT
 		c.jid, c.name, c.avatar,
 		m.id, m.chat_jid, m.sender_jid, m.text, m.timestamp, m.status, m.media_type, m.is_from_me, m.mentioned_jids,
 		c.unread_count, c.is_group, c.is_archived, c.is_starred, c.is_community, c.is_muted,
@@ -817,7 +833,15 @@ func (s *UserDataStore) GetChatsContext(ctx context.Context) ([]Chat, error) {
 		LEFT JOIN messages m ON m.id = c.last_message_id AND m.chat_jid = c.jid
 		LEFT JOIN group_metadata gm ON gm.chat_jid = c.jid
 		WHERE c.jid <> ?
-		ORDER BY c.last_message_timestamp_epoch DESC`, types.StatusBroadcastJID.String())
+		`
+	args := []any{types.StatusBroadcastJID.String()}
+	if len(ids) > 0 {
+		query += " AND c.jid IN (" + strings.Repeat("?,", len(ids)-1) + "?)"
+		for _, id := range ids {
+			args = append(args, id)
+		}
+	}
+	rows, err := tx.QueryContext(ctx, query+" ORDER BY c.last_message_timestamp_epoch DESC", args...)
 	if err != nil {
 		log.Printf("[store] GetChats query error: %v (%v)", err, time.Since(start))
 		return nil, err
@@ -937,7 +961,7 @@ func (s *UserDataStore) GetChatsContext(ctx context.Context) ([]Chat, error) {
 	// used by tests).
 	for i := range chats {
 		if !chats[i].IsGroup {
-			contact, ok, err := s.resolveContactContextLocked(ctx, chats[i].ID)
+			contact, ok, err := resolveChatContact(ctx, tx, chats[i].ID)
 			if err != nil {
 				log.Printf("[store] failed to resolve contact for chat %s: %v", chats[i].ID, err)
 			} else if ok {
@@ -949,8 +973,8 @@ func (s *UserDataStore) GetChatsContext(ctx context.Context) ([]Chat, error) {
 			}
 		}
 
-		if chats[i].IsGroup {
-			participants, err := s.getChatParticipantsContextLocked(ctx, chats[i].ID)
+		if participants && chats[i].IsGroup {
+			participants, err := queryParticipants(ctx, tx, chats[i].ID)
 			if err != nil {
 				log.Printf("[store] failed to load participants for group chat %s: %v", chats[i].ID, err)
 			} else {
@@ -967,7 +991,11 @@ func (s *UserDataStore) getChatParticipantsLocked(chatJID string) ([]User, error
 }
 
 func (s *UserDataStore) getChatParticipantsContextLocked(ctx context.Context, chatJID string) ([]User, error) {
-	rows, err := s.db.QueryContext(ctx,
+	return queryParticipants(ctx, s.db, chatJID)
+}
+
+func queryParticipants(ctx context.Context, db chatReader, chatJID string) ([]User, error) {
+	rows, err := db.QueryContext(ctx,
 		`SELECT
 			p.user_jid,
 			COALESCE(

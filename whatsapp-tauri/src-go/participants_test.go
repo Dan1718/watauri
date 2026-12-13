@@ -554,3 +554,52 @@ func TestParticipantMappingLookupFailureKeepsValidFallback(t *testing.T) {
 		t.Fatalf("fallback was not retained: %#v", got)
 	}
 }
+
+func TestScopedChatSummariesAndDetail(t *testing.T) {
+	newTestStore(t)
+	for _, id := range []string{"first@g.us", "second@g.us", "third@g.us"} {
+		if err := store.UpsertChat(Chat{ID: id, IsGroup: true}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.UpsertChatParticipant(id, "111@lid", 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		query          string
+		count, members int
+	}{
+		{"summary=1", 3, 0},
+		{"summary=1&id=first@g.us&id=second@g.us", 2, 0},
+		{"id=first@g.us", 1, 1},
+		{"summary=1&id=missing", 0, 0},
+	} {
+		rec := httptest.NewRecorder()
+		handleChats(rec, httptest.NewRequest(http.MethodGet, "/api/chats?"+tc.query, nil))
+		var chats []Chat
+		if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &chats) != nil || len(chats) != tc.count {
+			t.Fatalf("%s: %s", tc.query, rec.Body)
+		}
+		for _, c := range chats {
+			if len(c.Participants) != tc.members || (tc.count < 3 && c.ID == "third@g.us") || (tc.count == 1 && c.ID != "first@g.us") {
+				t.Fatalf("%s: unexpected chat %s with %d members", tc.query, c.ID, len(c.Participants))
+			}
+		}
+	}
+}
+
+func TestChatListDoesNotWaitForStoreWriter(t *testing.T) {
+	newTestStore(t)
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	done := make(chan error, 1)
+	go func(s *UserDataStore) { _, err := s.GetChats(); done <- err }(store)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("chat list waited for store mutex")
+	}
+}

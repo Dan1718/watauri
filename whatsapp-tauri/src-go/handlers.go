@@ -149,7 +149,13 @@ func handleChats(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 
 	storeCtx, finishStore := traceStart(r.Context(), "api.chats.store_and_assemble", nil)
-	chats, err := store.GetChatsContext(storeCtx)
+	params := r.URL.Query()
+	ids := params["id"]
+	if len(ids) > 200 {
+		http.Error(w, "too many chat IDs", http.StatusBadRequest)
+		return
+	}
+	chats, err := store.queryChats(storeCtx, ids, params.Get("summary") != "1")
 	finishStore(err)
 	if err != nil {
 		log.Printf("[http] GET /api/chats error: %v", err)

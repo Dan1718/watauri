@@ -28,7 +28,7 @@ export default function AuthenticatedShell({ connectionStatus }: { connectionSta
   useEffect(() => {
     const element = chatListRef.current;
     const storedWidth = Number(localStorage.getItem(CHAT_LIST_WIDTH_KEY));
-    if (!element || !Number.isFinite(storedWidth)) return;
+    if (!element || !storedWidth || !Number.isFinite(storedWidth)) return;
     const { left } = element.getBoundingClientRect();
     const max = Math.max(320, window.innerWidth - left - 420);
     element.style.width = `${Math.min(Math.max(storedWidth, 320), max)}px`;
@@ -74,16 +74,16 @@ export default function AuthenticatedShell({ connectionStatus }: { connectionSta
                     </p>
                   )}
                   <section className="flex h-full w-full overflow-hidden">
-                    <div className="h-full w-20 shrink-0">
+                    <div className="h-full w-[60px] shrink-0">
                       <TabIcons />
                     </div>
                     <div
                       className="relative h-full shrink-0"
                       ref={chatListRef}
                       style={{
-                        width: "clamp(320px, calc(100vw - 500px), 560px)",
+                        width: "clamp(320px, 30.5vw, 560px)",
                         minWidth: 320,
-                        maxWidth: "min(560px, calc(100vw - 500px))",
+                        maxWidth: "min(560px, calc(100vw - 480px))",
                       }}
                     >
                       <TabPanel />

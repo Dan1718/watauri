@@ -55,7 +55,7 @@ function EmojiPicker({ id, onSelect, onDismiss }: {
       id={id}
       role="dialog"
       aria-label="Emoji picker"
-      className="absolute -right-2 bottom-full z-20 mb-2 w-[328px] max-w-[calc(100%+2.75rem)] rounded-xl bg-[#151617] shadow-xl"
+      className="absolute left-0 bottom-full z-20 mb-2 w-[328px] max-w-[calc(100%+2.75rem)] rounded-xl bg-[#151617] shadow-xl"
     >
       {failed ? <p role="status" className="p-3 text-sm text-white">Couldn’t load the emoji picker.</p> : null}
       <div ref={container} />
@@ -184,7 +184,7 @@ export default function ComposerInput({
         aria-controls={selected ? listId : undefined}
         aria-expanded={Boolean(selected)}
         aria-activedescendant={selected ? `${listId}-${active}` : undefined}
-        className="h-11 w-full rounded-full bg-[#242626] py-3 pl-4 pr-12 text-sm text-white caret-green-400 outline-none placeholder:text-white/60"
+        className="h-11 w-full rounded-full bg-[#242626] py-2 pl-12 pr-3 text-base text-white caret-green-400 outline-none placeholder:text-white/60"
         placeholder="Type a message"
         value={value}
         readOnly={readOnly}
@@ -224,7 +224,7 @@ export default function ComposerInput({
         aria-haspopup="dialog"
         aria-expanded={pickerOpen}
         aria-controls={pickerOpen ? pickerId : undefined}
-        className={`absolute right-2 top-1/2 grid size-8 -translate-y-1/2 cursor-pointer place-items-center rounded-full hover:text-[#00a884] focus-visible:outline-[#00a884] ${pickerOpen ? "text-[#00a884]" : "text-[#8a8a92]"}`}
+        className={`absolute left-1 top-1/2 grid size-8 -translate-y-1/2 cursor-pointer place-items-center rounded-full hover:text-[#00a884] focus-visible:outline-[#00a884] ${pickerOpen ? "text-[#00a884]" : "text-white"}`}
         onClick={() => {
           setDismissed(true);
           setPickerOpen(!pickerOpen);

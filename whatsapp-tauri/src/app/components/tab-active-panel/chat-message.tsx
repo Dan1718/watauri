@@ -132,12 +132,12 @@ export default function ChatMessage({
   const bubble = (
     <div
       data-unread-message-id={isUnreadInbound(message) ? message.id : undefined}
-      className={`min-w-0 rounded-lg px-2 py-1.5 ${
+      className={`min-w-0 rounded-lg px-2.5 py-1.5 shadow-sm ${
         message.isSentFromUser ? "bg-[#144D37]" : "bg-[#242626]"
       }`}
     >
       {isGroup && !message.isSentFromUser && showSender ? (
-        <p className={`mb-1 text-xs font-semibold ${getContactColor(message.contactId)}`}>
+        <p className={`mb-1 text-sm font-medium ${getContactColor(message.contactId)}`}>
           {senderName}
         </p>
       ) : null}
@@ -146,7 +146,7 @@ export default function ChatMessage({
           filename={message.attachmentName} mediaType={message.mediaType} />
       ) : null}
       <div className="flex min-w-0 max-w-full items-end justify-between gap-2">
-        <p className="min-w-0 whitespace-pre-wrap break-words text-sm text-white">
+        <p className="min-w-0 whitespace-pre-wrap break-words text-[15px] leading-[22px] text-white">
           {textParts.map((part, index) => {
             if (part.type === "mention") {
               return (
@@ -186,7 +186,7 @@ export default function ChatMessage({
             ) : part.text;
           })}
         </p>
-        <p className="shrink-0 text-xs text-white/80">{formatTime(message.timestamp)}</p>
+        <p className="shrink-0 text-xs text-white/60">{formatTime(message.timestamp)}</p>
         <MessageStatusIcon
           isSentFromUser={message.isSentFromUser}
           read={message.read}
@@ -204,8 +204,8 @@ export default function ChatMessage({
 
   return (
     <div className="flex min-w-0 max-w-full items-start gap-2">
-      <div className="h-7 w-7 shrink-0">
-        {showSender ? <Profile url={senderAvatar} /> : null}
+      <div className="size-8 shrink-0">
+        {showSender ? <Profile size="8" url={senderAvatar} /> : null}
       </div>
       {bubble}
     </div>

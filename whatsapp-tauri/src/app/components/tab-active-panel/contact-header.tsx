@@ -1,4 +1,5 @@
 import { useCurrentChat } from "@/app/hooks/use-current-chat";
+import { resolveContactDisplayName } from "@/app/utils";
 import Profile from "../profile";
 import {
   CaretDownIcon,
@@ -16,7 +17,7 @@ export default function ContactHeader({ infoOpen, onToggleInfo }: {
 
   const renderContactStatus = () => {
     return (
-      <p className="text-xs text-white/50">
+      <p className="text-sm text-white/60">
         {contact?.typing ? "typing" : "online"}
       </p>
     );
@@ -45,15 +46,26 @@ export default function ContactHeader({ infoOpen, onToggleInfo }: {
   };
 
   if (group) {
+    const members = Object.entries(group.contacts).map(([jid, member]) =>
+      resolveContactDisplayName({
+        name: member?.name,
+        pushName: member?.pushName,
+        phoneNumber: member?.phone,
+        jid,
+      })
+    ).join(", ");
     return (
-      <div className="h-auto w-full flex gap-4 justify-between items-center bg-[#161717] p-3 px-4">
+      <div className="h-auto w-full flex gap-4 justify-between items-center bg-[#161717] py-3.5 px-4">
         <div className="flex min-w-0 items-center justify-start gap-4">
-          <Profile size="10" url={group.avatar}>
+          <Profile size="11" url={group.avatar}>
             {!group.avatar ? <div className="h-full w-full flex justify-center items-center bg-white/50">
               <UsersThreeIcon className="size-6 text-white" weight="fill" />
             </div> : undefined}
           </Profile>
-          <p className="truncate text-white">{group.name}</p>
+          <div className="min-w-0">
+            <p className="truncate text-[17px] font-semibold text-white">{group.name}</p>
+            {members && <p className="truncate text-sm text-white/60">{members}</p>}
+          </div>
         </div>
         <div>{renderChatOptions()}</div>
       </div>
@@ -61,11 +73,11 @@ export default function ContactHeader({ infoOpen, onToggleInfo }: {
   }
   return (
     <div className="w-full h-fit bg-[#161717] z-50">
-      <div className="flex gap-4 h-full w-full justify-between items-center p-3 px-4">
-        <div className="flex gap-4 justify-start items-center">
-          <Profile size="10" url={contact?.contactAvatar} />
-          <div className="flex flex-col">
-            <p className="text-white">{contact?.displayName}</p>
+      <div className="flex gap-4 h-full w-full justify-between items-center py-3.5 px-4">
+        <div className="flex min-w-0 gap-4 justify-start items-center">
+          <Profile size="11" url={contact?.contactAvatar} />
+          <div className="flex min-w-0 flex-col">
+            <p className="truncate text-[17px] font-semibold text-white">{contact?.displayName}</p>
             {renderContactStatus()}
           </div>
         </div>

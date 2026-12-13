@@ -93,11 +93,11 @@ const MessageRow = memo(function MessageRow({
     <div
       className={`group/message flex w-full items-center ${
         message.isSentFromUser ? "justify-end" : "justify-start"
-      } px-4 ${isLast ? "pb-0" : compact && !hasReactions ? "pb-0.5" : "pb-4"}`}
+      } px-[2%] ${isLast ? "pb-0" : compact && !hasReactions ? "pb-0.5" : "pb-4"}`}
     >
       <div
         className={`relative flex min-w-0 items-center gap-2 ${
-          isGroup ? "w-[60%]" : "max-w-full"
+          isGroup ? "max-w-[min(100%,calc(60%+5rem))]" : "max-w-[85%]"
         } ${message.isSentFromUser ? "justify-end" : "justify-start"}`}
       >
         {message.isSentFromUser ? (
@@ -496,7 +496,7 @@ function Composer({
   const paused = recordingState === "paused";
 
   return (
-    <form className="z-30 flex h-auto w-full flex-wrap gap-2 px-4 pb-2 pt-2" onSubmit={handleSubmit}>
+    <form className="z-30 m-2.5 flex w-[calc(100%-1.25rem)] flex-wrap items-center gap-y-2 rounded-[28px] bg-[#242626] p-1.5 shadow-sm" onSubmit={handleSubmit}>
       {attachment ? (
         <div className="flex items-center w-full gap-3 text-sm text-white">
           <span className="min-w-0 truncate" title={attachment.name}>{attachment.name}</span>
@@ -524,9 +524,9 @@ function Composer({
             <span
               aria-hidden="true"
               className="material-symbols-outlined grid size-6 place-items-center !text-[24px] transition-transform duration-200 ease-out will-change-transform motion-reduce:transition-none"
-              style={{ color: "#8a8a92", transform: `rotate(${isDrawerOpen ? 45 : 0}deg)` }}
+              style={{ color: "white", transform: `rotate(${isDrawerOpen ? 45 : 0}deg)` }}
             >
-              add
+              {isDrawerOpen ? "add" : "attach_file"}
             </span>
           </button>
           <div
@@ -712,7 +712,7 @@ function Composer({
           setRecordingState("recording");
         } : undefined}
       >
-        <span aria-hidden="true" className={`material-symbols-outlined absolute !text-[25px] transition-all duration-200 ${isRecording || canSubmit ? "-translate-y-2 scale-50 opacity-0" : "translate-y-0 scale-100 opacity-100"}`} style={{ color: "#8a8a92" }}>mic</span>
+        <span aria-hidden="true" className={`material-symbols-outlined absolute !text-[25px] transition-all duration-200 ${isRecording || canSubmit ? "-translate-y-2 scale-50 opacity-0" : "translate-y-0 scale-100 opacity-100"}`} style={{ color: "white" }}>mic</span>
         <span aria-hidden="true" className={`material-symbols-outlined absolute !text-[25px] text-[#081c15] transition-all duration-200 ${canSubmit ? "translate-y-0 scale-100 opacity-100" : "translate-y-2 scale-50 opacity-0"}`}>arrow_upward</span>
         <span aria-hidden="true" className={`material-symbols-outlined absolute !text-[25px] text-[#081c15] transition-all duration-200 ${isRecording ? "translate-y-0 scale-100 opacity-100" : "translate-y-2 scale-50 opacity-0"}`}>arrow_upward</span>
       </button>
@@ -805,7 +805,7 @@ export default function CurrentChat() {
       />
       <MediaSelection chatId={chatId}>
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        <div className="relative flex min-h-0 min-w-0 flex-1 flex-col items-center justify-end bg-[#161717] bg-[url('/background.webp')] bg-repeat">
+        <div className="relative flex min-h-0 min-w-0 flex-1 flex-col items-center justify-end bg-[#161717] bg-[url('/background.webp')] bg-repeat bg-[length:594px_auto]">
           <MessageList
             key={`messages:${chatId}`}
             chatId={chatId}

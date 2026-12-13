@@ -164,7 +164,13 @@ export default function CurrentChatProvider({ children, canUseWhatsApp = true }:
   const {
     chats: { complete },
     setChatUnreadCount,
+    setOpenGroup,
   } = useChats();
+  const selectedGroup = complete.find(chat => chat.id === currentChat.chatId && chat.group)?.id;
+  useEffect(() => {
+    setOpenGroup(selectedGroup ?? null);
+    return () => setOpenGroup(null);
+  }, [selectedGroup, setOpenGroup]);
   const { contacts, getContact } = useContacts();
   const { profile: { readReceiptsEnabled } } = useProfile();
   const pollingActive = useChatPollingActive();
@@ -366,8 +372,9 @@ export default function CurrentChatProvider({ children, canUseWhatsApp = true }:
           : { ...prev, contact, group: null });
       } else {
         const groupContacts: CurrentChatContacts = {};
+        const byId = new Map(chat.participants?.map(user => [user.id, user]));
         chat.contactId.forEach((groupContact: string) => {
-          const participant = chat.participants?.find(({ id }) => id === groupContact);
+          const participant = byId.get(groupContact);
           const contact = (participant?.phoneNumber ? getContact(participant.phoneNumber) : undefined) ?? getContact(groupContact);
           groupContacts[groupContact] = participant ? {
             id: participant.id,

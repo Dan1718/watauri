@@ -28,7 +28,7 @@ let serverUnreadCount = 3;
 let groupWindow = false;
 let readResponses: ((response: Response) => void)[];
 const originalFetch = globalThis.fetch;
-const browserGlobals = ["window", "document", "HTMLElement", "MutationObserver", "ResizeObserver", "IS_REACT_ACT_ENVIRONMENT"] as const;
+const browserGlobals = ["EventSource", "window", "document", "HTMLElement", "MutationObserver", "ResizeObserver", "IS_REACT_ACT_ENVIRONMENT"] as const;
 const originalGlobals = new Map(browserGlobals.map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
 
 function backendChat(id: string) {
@@ -74,9 +74,10 @@ beforeEach(() => {
   dom.document.hasFocus = () => focused;
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input);
-    if (url.endsWith("/api/chats")) {
+    if (new URL(url).pathname === "/api/chats") {
       if (deferChats) return new Promise<Response>((resolve) => { resolveChats = resolve; });
-      return Response.json([backendChat("a"), backendChat("b")]);
+      const ids = new URL(url).searchParams.getAll("id");
+      return Response.json((ids.length ? ids : ["a", "b"]).map(id => backendChat(id)));
     }
     const chatId = url.split("/api/chats/")[1].split(/[/?]/)[0];
     if (url.endsWith("/read")) {
@@ -128,6 +129,53 @@ async function mark(chatId: string, ids: string[]) {
 async function respond(index: number, unreadCount: number) {
   await act(async () => readResponses[index](Response.json({ unreadCount })));
 }
+
+test("realtime receipts refresh only affected summaries and preserve other chats", async () => {
+  const events = new EventTarget();
+  Object.defineProperty(globalThis, "EventSource", {
+    configurable: true,
+    value: class {
+      addEventListener = events.addEventListener.bind(events);
+      removeEventListener = events.removeEventListener.bind(events);
+      close() {}
+    },
+  });
+  const base = globalThis.fetch;
+  const queries: string[] = [];
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    queries.push(new URL(String(input)).search);
+    return base(input, init);
+  }) as typeof fetch;
+  await render();
+  const untouched = chats.complete[1];
+  serverUnreadCount = 1;
+  await act(async () => {
+    events.dispatchEvent(new MessageEvent("receipt", { data: JSON.stringify({ chatId: "a" }) }));
+  });
+  expect(queries).toEqual(["?summary=1", "?summary=1&id=a"]);
+  expect(chats.complete[0].unreadCount).toBe(1);
+  expect(chats.complete[1]).toBe(untouched);
+});
+
+test("opening a group loads just its roster and changing chats drops it", async () => {
+  const base = globalThis.fetch;
+  const queries: string[] = [];
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(String(input));
+    if (url.pathname !== "/api/chats") return base(input, init);
+    queries.push(url.search);
+    const group = { ...backendChat("a"), isGroup: true, name: "Test group" };
+    if (url.searchParams.has("summary")) return Response.json([group, backendChat("b")]);
+    return Response.json([{ ...group, participants: [{ id: "123@lid", name: "Alex", isSaved: true }] }]);
+  }) as typeof fetch;
+  await render();
+  expect(queries).toEqual(["?summary=1"]);
+  await open("a");
+  expect(queries).toEqual(["?summary=1", "?id=a"]);
+  expect(current.group?.contacts["123@lid"]?.displayName).toBe("Alex");
+  await open("b");
+  expect(chats.complete.find(chat => chat.id === "a")?.participants).toEqual([]);
+});
 
 test("cached browsing stays available offline and read marking resumes on reconnect", async () => {
   await render(false);

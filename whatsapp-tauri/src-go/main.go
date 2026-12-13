@@ -22,6 +22,7 @@ func main() {
 		log.Fatalf("[main] Failed to bind backend: %v", err)
 	}
 
+	openSyncLog()
 	log.Println("[main] Initializing user data store...")
 	store, err = newUserDataStore()
 	if err != nil {

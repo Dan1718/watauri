@@ -92,8 +92,14 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return response.json();
 }
 
-export const listBackendChats = (signal?: AbortSignal) =>
-  request<BackendChat[]>("/api/chats", { signal });
+export function listBackendChats(ids: string[] = [], signal?: AbortSignal) {
+  const params = new URLSearchParams({ summary: "1" });
+  for (const id of ids) params.append("id", id);
+  return request<BackendChat[]>(`/api/chats?${params}`, { signal });
+}
+
+export const loadGroupChat = (id: string, signal: AbortSignal) =>
+  request<BackendChat[]>(`/api/chats?id=${encodeURIComponent(id)}`, { signal });
 
 export const setBackendChatMuted = (chatId: string, muted: boolean) =>
   request<void>(`/api/chats/${encodeURIComponent(chatId)}/mute`, {

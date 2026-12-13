@@ -206,6 +206,7 @@ type downloadableAttachment interface {
 	proto.Message
 	whatsmeow.DownloadableMessage
 	GetMimetype() string
+	GetFileLength() uint64
 }
 
 func getAttachment(wire *waE2E.Message) (kind, caption, name string, media downloadableAttachment) {
@@ -242,11 +243,15 @@ func attachmentFromMessage(wire *waE2E.Message, downloadable bool) (kind, captio
 			name += extensions[0]
 		}
 	}
-	// Keep just the fields needed by whatsmeow to download and verify the file.
+	// Keep download fields and bounded inline image/video thumbnails.
 	clean := proto.Clone(media)
 	fields := clean.ProtoReflect()
 	fields.Range(func(field protoreflect.FieldDescriptor, _ protoreflect.Value) bool {
 		switch field.Name() {
+		case "JPEGThumbnail":
+			if (kind != "image" && kind != "video") || len(fields.Get(field).Bytes()) > 128<<10 {
+				fields.Clear(field)
+			}
 		case "directPath", "mediaKey", "fileSHA256", "fileEncSHA256", "fileLength", "mimetype":
 		default:
 			fields.Clear(field)
@@ -283,7 +288,7 @@ func handleAttachmentDownload(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if store == nil || wa == nil {
+	if store == nil {
 		writeJSONError(w, "WhatsApp is unavailable", http.StatusServiceUnavailable)
 		return
 	}
@@ -304,6 +309,21 @@ func handleAttachmentDownload(w http.ResponseWriter, r *http.Request) {
 	_, _, _, media := getAttachment(&wire)
 	if media == nil {
 		writeJSONError(w, "attachment is unavailable", http.StatusNotFound)
+		return
+	}
+	if r.URL.Query().Get("preview") == "metadata" {
+		thumbnail := wire.GetImageMessage().GetJPEGThumbnail()
+		if thumbnail == nil {
+			thumbnail = wire.GetVideoMessage().GetJPEGThumbnail()
+		}
+		contentType, _, _ := mime.ParseMediaType(media.GetMimetype())
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		json.NewEncoder(w).Encode(map[string]any{"mime": contentType, "thumbnail": thumbnail, "size": media.GetFileLength()})
+		return
+	}
+	if wa == nil {
+		writeJSONError(w, "WhatsApp is unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	wa.mu.RLock()

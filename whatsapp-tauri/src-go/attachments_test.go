@@ -115,3 +115,29 @@ func TestViewOnceAttachmentHasNoDownloadReference(t *testing.T) {
 		t.Fatal("view-once attachment exposed content")
 	}
 }
+
+func TestLocalPreviewMetadata(t *testing.T) {
+	newTestStore(t)
+	wire := &waE2E.Message{VideoMessage: &waE2E.VideoMessage{
+		DirectPath: proto.String("/video"), Mimetype: proto.String("video/mp4"),
+		JPEGThumbnail: []byte("abc"), MediaKey: []byte("secret"),
+	}}
+	kind, _, name, payload := attachmentFromMessage(wire, true)
+	if err := store.InsertMessage(Message{ID: "clip", ChatJID: "c1", SenderID: "sender", Timestamp: "2026-01-01T00:00:00Z", Status: "received", MediaType: kind, AttachmentName: name, MediaPayload: payload}, false); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest("GET", "http://127.0.0.1:8090/api/media/clip?chatId=c1&preview=metadata", nil)
+	req.RemoteAddr = "127.0.0.1:4567"
+	req.SetPathValue("messageId", "clip")
+	rec := httptest.NewRecorder()
+	handleAttachmentDownload(rec, req)
+	if rec.Code != 200 || rec.Body.String() != "{\"mime\":\"video/mp4\",\"size\":0,\"thumbnail\":\"YWJj\"}\n" {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
+	rec = httptest.NewRecorder()
+	handleAttachmentDownload(rec, req)
+	if rec.Code != 403 {
+		t.Fatal(rec.Code)
+	}
+}

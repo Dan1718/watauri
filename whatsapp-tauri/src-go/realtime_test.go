@@ -157,3 +157,37 @@ func TestLiveMessagePersistencePublishesChatScopedInvalidation(t *testing.T) {
 	default:
 	}
 }
+
+func TestOfflineSyncReplaysMetricsWithoutDelayingMessages(t *testing.T) {
+	hub := NewEventHub()
+	event := RealtimeEvent{Type: "sync", SyncType: "offline", SyncState: "running", Metrics: &SyncMetrics{Processed: 87, ElapsedSeconds: 5, MessagesPerSecond: 17.4}}
+	hub.Publish(event)
+	updates, closeUpdates := hub.Subscribe()
+	defer closeUpdates()
+	if len(updates) != 1 {
+		t.Fatal("missing active sync snapshot")
+	}
+	if got := <-updates; got.Progress != nil || got.Metrics == nil || *got.Metrics != *event.Metrics {
+		t.Fatalf("invalid snapshot: %+v", got)
+	}
+	hub.Publish(RealtimeEvent{Type: "receipt"})
+	if len(updates) != 1 || (<-updates).Type != "receipt" {
+		t.Fatal("catch-up delayed receipt")
+	}
+	for i := 0; i <= realtimeClientBuffer; i++ {
+		hub.Publish(RealtimeEvent{Type: "chat"})
+	}
+	if len(updates) != 2 || (<-updates).SyncState != "reset" || (<-updates).SyncType != "offline" {
+		t.Fatal("overflow lost current sync state")
+	}
+	event.SyncState = "completed"
+	hub.Publish(event)
+	if len(updates) != 1 || (<-updates).SyncState != "completed" {
+		t.Fatal("missing completion")
+	}
+	later, closeLater := hub.Subscribe()
+	defer closeLater()
+	if len(later) != 0 {
+		t.Fatal("completed sync replayed")
+	}
+}

@@ -113,7 +113,9 @@ func newWAManager(store *UserDataStore) (*WAManager, error) {
 		return nil, fmt.Errorf("prepare cache ownership: %w", err)
 	}
 	syncTiming := os.Getenv("WATAURI_LOG_SYNC_TIMING") == "1"
-	var offline syncMeter
+	offline := syncMeter{notify: func(state string, metrics SyncMetrics) {
+		publishRealtime(RealtimeEvent{Type: "sync", SyncType: "offline", SyncState: state, Metrics: &metrics})
+	}}
 	history := newHistoryQueue(wa, syncTiming)
 	client.AddEventHandler(func(evt interface{}) {
 		eventCtx, finishEventTrace := traceStart(context.Background(), "whatsapp.event", map[string]any{"type": fmt.Sprintf("%T", evt)})
@@ -261,7 +263,7 @@ func newWAManager(store *UserDataStore) (*WAManager, error) {
 	return wa, nil
 }
 
-func (wa *WAManager) beginHistorySync(data *waHistorySync.HistorySync) {
+func (wa *WAManager) beginHistorySync(data *waHistorySync.HistorySync) historySyncStats {
 	syncType := data.GetSyncType().String()
 	wa.historySyncMu.Lock()
 	if wa.historySyncs == nil {
@@ -276,7 +278,9 @@ func (wa *WAManager) beginHistorySync(data *waHistorySync.HistorySync) {
 		realtimeHub.BeginHistorySync(syncType)
 		log.Printf("[wa] history sync started type=%s", syncType)
 	}
+	snapshot := *wa.historySyncs[syncType]
 	wa.historySyncMu.Unlock()
+	return snapshot
 }
 
 func (wa *WAManager) historySyncTraceContext(syncType string) context.Context {

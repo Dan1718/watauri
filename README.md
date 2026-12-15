@@ -20,6 +20,8 @@ This project is early-stage and experimental.
 
 Paired sessions can show cached chats before WhatsApp reconnects. The client supports QR pairing, local history, live updates, read receipts, replies, mentions, emoji, reactions and attachments. The client also supports media previews and bulk downloads, with desktop notifications in the Tauri app.
 
+Use the sidebar to search cached messages across chats, or the magnifying glass in a chat header to search just that conversation. Type word prefixes or put an exact phrase in double quotes. Message filters let you narrow results by sender, date or media type, even without a search term. Select a result to jump to the message.
+
 History coverage, contact names and group membership can still be incomplete. See the [feature tracker](./FEATURES.md) for individual features and the [backend reference](./whatsapp-tauri/src-go/backend.md) for API limitations.
 
 ## Screenshots

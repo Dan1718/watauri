@@ -251,6 +251,30 @@ Chat `avatar` values are empty when no local picture is available; otherwise the
 
 ---
 
+### `GET /api/messages/search`
+
+Requires a paired session. Searches the local message cache across chats, excluding
+removed messages and `status@broadcast`. For example, `/api/messages/search?q=green+te&mediaType=image`
+finds matching image captions. The response is a JSON array of message summaries
+with `id`, `chatJid`, `senderId`, `isFromMe`, `text`, `timestamp`, `status` and
+optional `mediaType` and `attachmentName`. Open a hit with
+`GET /api/chats/:id?anchor=message:<messageId>` to load surrounding messages.
+
+| Parameter | Meaning |
+| --- | --- |
+| `q` | Up to 512 bytes. SQLite FTS5 matches all word prefixes in the message text or caption. Double quotes group exact token phrases. Operators such as OR are literal words. |
+| `chatId` | Restrict to one chat JID. |
+| `senderId` | Sender JID. Repeat up to three times for equivalent contact identifiers, or use `me` alone for outgoing messages. |
+| `after`, `before` | RFC3339 instants, inclusive lower bound and exclusive upper bound. The UI uses local midnight after the selected end date. |
+| `mediaType` | One of `image`, `video`, `audio`, `document`. |
+| `limit`, `offset` | Default 30 and 0. Limit must be 1–100 and offset must be nonnegative. |
+
+Filters combine with AND. Omitting text allows sender, date and media searches
+to include captionless messages. Chat scope alone, an empty search or punctuation
+alone returns `[]`. Results sort by timestamp descending and then message ID
+descending. New arrivals can shift offsets between requests. Invalid ranges, media
+types or pagination return HTTP 400.
+
 ### `GET /api/chats/:id`
 
 Returns a cursor-paginated message page for a specific chat. Messages are ordered oldest-to-newest in the response.

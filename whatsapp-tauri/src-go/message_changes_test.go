@@ -42,18 +42,27 @@ func TestMessageChangesPersistAndRefresh(t *testing.T) {
 		t.Fatalf("edited rows %+v", rows)
 	}
 	for _, q := range []string{"original", "replacement"} {
-		found, err := store.SearchMessages(q, "", "", "", 10, 0)
+		found, err := store.SearchMessages(t.Context(), messageSearch{expression: searchExpression(q), limit: 10})
 		if err != nil || (len(found) == 1) != (q == "replacement") {
 			t.Fatalf("search %s %v %v", q, found, err)
 		}
 	}
+	checkFiltered := func() {
+		t.Helper()
+		found, err := store.SearchMessages(t.Context(), messageSearch{senders: []string{"sender"}, limit: 10})
+		if err != nil || len(found) != 1 || found[0].ID != "one" {
+			t.Fatalf("sender search after removal %+v %v", found, err)
+		}
+	}
 	apply("revoke", "", 21)
+	checkFiltered()
 	apply("edit", "late", 22)
 	rows, rev = read(&messageCursor{Mode: "after", Revision: rev})
 	if len(rows) != 1 || rows[0].Change != "revoke" || rows[0].Text != "" || rows[0].Unread || rows[0].MediaType != "" || rows[0].AttachmentName != "" {
 		t.Fatalf("revoke %+v", rows)
 	}
 	apply("delete", "", 23)
+	checkFiltered()
 	apply("revoke", "", 24)
 	if _, err := store.InsertHistoryMessages([]Message{original}, nil); err != nil {
 		t.Fatal(err)

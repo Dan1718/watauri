@@ -557,6 +557,12 @@ Live messages, history sync, and outgoing sends retain the WhatsApp download ref
 
 ## Real-time Events (SSE)
 
+### `POST /api/chats/{chatId}/pin`
+
+Send `{"pinned":true}` or `{"pinned":false}` to change a whole chat's WhatsApp pin. The separate plural `/pins` route manages individual messages. Requests serialize the three-chat limit check and WhatsApp app-state write. Success returns 204, including unchanged requests. A fourth pin returns 409. Offline clients return 503 and rejected sync writes return 502. Neither failure changes local ordering.
+
+Chat summaries include `isPinned` and `pinChangedAt`. Initial lists and incremental updates sort pins first by descending mutation time, then chat ID for ties. Unpinned chats use latest message time. Live and full-sync pin events use millisecond timestamps and publish chat invalidations. Unpin timestamps prevent stale history from restoring old pins. History supplies an initial pin value when available. Previously synced WhatsMeow settings only expose a boolean, so recovered pins share the lowest rank until a timestamped update arrives.
+
 ### `POST /api/chats/{chatId}/mute`
 
 Persist the local mute setting for an existing chat. The JSON body is `{"muted":true}` or `{"muted":false}`. A successful update returns HTTP 204 and publishes a chat invalidation. The chat list returns the stored value as `isMuted`. An unknown chat returns HTTP 404.

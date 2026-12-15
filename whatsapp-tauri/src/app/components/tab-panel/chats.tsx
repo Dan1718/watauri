@@ -1,5 +1,7 @@
 import { setUnreadReminder } from "@/app/backend";
 import {
+  PushPinIcon,
+  PushPinSlashIcon,
   DotsThreeVerticalIcon,
   MagnifyingGlassIcon,
   UsersThreeIcon,
@@ -9,6 +11,7 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import SyncIndicator from "./sync-indicator";
 import TooltipWrapper from "../tooltip-wrapper";
 import { useNewChat } from "@/app/hooks/use-new-chat";
+import { useChatPin } from "@/app/hooks/use-chat-pin";
 import { useChats } from "@/app/hooks/use-chats";
 import { Chat, Filters } from "@/app/context/chats-provider";
 import Profile from "../profile";
@@ -50,6 +53,7 @@ type ChatRowProps = {
   isHighlighted: boolean;
   typingMatchesLastSender: boolean;
   blueTickEnabled: boolean;
+  setChatPinned: ReturnType<typeof useChats>["setChatPinned"];
   loadCurrentChat: (chat: { chatId: string; page: number; unreadCount: number }) => void;
 };
 
@@ -63,8 +67,11 @@ const ChatRow = memo(function ChatRow({
   isHighlighted,
   typingMatchesLastSender,
   blueTickEnabled,
+  setChatPinned,
   loadCurrentChat,
 }: ChatRowProps) {
+  const menu = useRef<HTMLDivElement>(null);
+  const { togglePin, savingPin, pinError } = useChatPin(chat.id, chat.pinned, setChatPinned);
   const [reminderError, setReminderError] = useState(false);
   const reminderLabel = chat.unreadReminder ? "Clear unread reminder" : "Mark as unread";
   const rowRef = useRef<HTMLButtonElement>(null);
@@ -87,7 +94,22 @@ const ChatRow = memo(function ChatRow({
     : "No messages yet";
 
   return (
-    <div className="group relative">
+    <div className="group relative" onContextMenu={(event) => {
+      event.preventDefault();
+      const popup = menu.current;
+      if (!popup) return;
+      popup.showPopover();
+      popup.style.left = Math.max(0, Math.min(event.clientX, window.innerWidth - popup.offsetWidth)) + "px";
+      popup.style.top = Math.max(0, Math.min(event.clientY, window.innerHeight - popup.offsetHeight)) + "px";
+      popup.querySelector("button")?.focus();
+    }}>
+      <div ref={menu} popover="auto" className="fixed inset-auto m-0 rounded-xl border border-white/10 bg-background p-1 text-white shadow-xl">
+        <button type="button" disabled={savingPin} className="flex items-center gap-3 rounded-lg px-4 py-2 text-sm hover:bg-selected focus-visible:bg-selected"
+          onClick={() => { menu.current?.hidePopover(); void togglePin(); }}>
+          {chat.pinned ? <PushPinSlashIcon aria-hidden size={18} /> : <PushPinIcon aria-hidden size={18} />}
+          {chat.pinned ? "Unpin chat" : "Pin chat"}
+        </button>
+      </div>
       <button
         ref={rowRef}
         style={isHighlighted ? { boxShadow: "inset 0 0 0 2px #21c063" } : undefined}
@@ -151,6 +173,7 @@ const ChatRow = memo(function ChatRow({
                 : "text-accent font-semibold"
             }`}
           >
+            {chat.pinned && <PushPinIcon aria-label="Pinned chat" className="mr-1 inline text-secondary" size={15} weight="fill" />}
             {lastMessage ? formatTime(lastMessage.timestamp) : ""}
           </p>
           {chat.unreadCount > 0 ? (
@@ -184,6 +207,7 @@ const ChatRow = memo(function ChatRow({
       >
         <span aria-hidden className={`size-3 rounded-full border-2 border-current ${chat.unreadReminder ? "bg-current" : ""}`} />
       </button>
+      {pinError && <p role="alert" className="text-sm text-red-300">{pinError}</p>}
       {reminderError && <p role="alert" className="text-sm text-red-300">Could not save reminder.</p>}
     </div>
   );
@@ -200,6 +224,7 @@ const ChatList = memo(function ChatList({
   currentChatId,
   typingContactId,
   blueTickEnabled,
+  setChatPinned,
   loadCurrentChat,
 }: {
   chats: Chat[];
@@ -212,6 +237,7 @@ const ChatList = memo(function ChatList({
   currentChatId: string | null;
   typingContactId?: string;
   blueTickEnabled: boolean;
+  setChatPinned: ReturnType<typeof useChats>["setChatPinned"];
   loadCurrentChat: ChatRowProps["loadCurrentChat"];
 }) {
   const [pagination, setPagination] = useState({ search, count: CHAT_PAGE_SIZE });
@@ -264,6 +290,7 @@ const ChatList = memo(function ChatList({
         isHighlighted={index === highlightedIndex}
         typingMatchesLastSender={Boolean(lastMessage && typingContactId === lastMessage.contactId)}
         blueTickEnabled={blueTickEnabled}
+        setChatPinned={setChatPinned}
         loadCurrentChat={loadCurrentChat}
       />
     );
@@ -346,6 +373,7 @@ function Chats({ selectedTab }: { selectedTab: string }) {
   const {
     filter,
     search,
+    setChatPinned,
     updateFilter,
     updateSearch,
     chats: { filtered, isLoading, error },
@@ -484,6 +512,7 @@ function Chats({ selectedTab }: { selectedTab: string }) {
           currentChatId={chatId}
           typingContactId={contact?.typing ? contact.id : undefined}
           blueTickEnabled={blueTickEnabled}
+          setChatPinned={setChatPinned}
           loadCurrentChat={loadCurrentChat}
         />
       </section>

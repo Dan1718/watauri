@@ -164,7 +164,7 @@ Required implementation:
 - ✅ Reuse the same message persistence path used by `events.Message`.
 - ✅ Store participants from joined-group sync and explicit history conversation participant records; history adds missing rows without overwriting existing ranks or deleting absent members.
 - ✅ Store push names/contact names where available.
-- ✅ Log sync type, chunk order, progress, conversations inserted, messages inserted, and skipped messages.
+- ✅ Batch history writes and log sync start and a completion summary at 100% progress for each sync type.
 
 Files:
 
@@ -342,7 +342,7 @@ Group metadata persistence and the nested chat API object are implemented. Popul
 - ✅ Live joins/leaves/promotions/demotions, participant-scoped JID normalization and mapped alias merging, optional contact enrichment, numeric participant ranks in the chat API, and existing SSE chat invalidations.
 - ✅ Durable, mapped departure markers block stale history/role-only resurrection, survive restarts, and clear atomically on explicit rejoins or eligible requested snapshots. Snapshot request-start revisions protect departures observed while a request is in flight; unsolicited snapshots cannot clear markers.
 - ⚠️ Snapshots do not prune missing members or order every rank update against live events. Unknown mappings/missed events and departures from before this upgrade cannot be fully reconciled. Complete roster reconciliation remains future work.
-- Frontend participant list/admin role rendering is tracked separately in [#72](https://github.com/Dan1718/watauri/issues/72).
+- The frontend displays participants and admin roles as implemented in [#72](https://github.com/Dan1718/watauri/issues/72).
 - ✅ Group avatar stored locally and refreshed from picture-change events.
 - ✅ Group name/topic update events.
 

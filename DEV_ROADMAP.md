@@ -69,7 +69,7 @@
 | 3.3  | Replace Go mock handlers with real DB queries for `/api/chats` and `/api/chats/{id}` | ✅ Done   |
 | 3.4  | Add real-time push from Go to frontend using Server-Sent Events                      | ✅ Done |
 | 3.5  | Support offline startup — load from SQLite first, sync when connected                | ✅ Done   |
-| 3.6  | Batch HistorySync SQLite writes to reduce initial sync time                          | Planned |
+| 3.6  | Batch HistorySync SQLite writes to reduce initial sync time                          | ✅ Done |
 
 **3.2 details**:
 | Event | Handled | Notes |
@@ -94,13 +94,12 @@
 - Pairing failures recover to `unauthenticated`; initial QR generation is bounded by a 30-second timeout so retry remains available
 - `GetChats()` now resolves stored direct contacts and initializes unknown participants as `[]`; group participants are included when persisted
 - `GetChats()` now loads the referenced message row for the full `lastMessage` contract; it omits `lastMessage` when that row is missing
-- Unread counts are preserved by metadata-only chat upserts, history-sync counts remain authoritative, and only new live inbound messages increment the count
-- `anchor=oldestUnread` uses the chat unread count to select the Nth newest inbound message, rather than relying on per-message read status
+- Unread counts and `anchor=oldestUnread` derive from a forward-only `last_read_timestamp` / `last_read_message_id` chat boundary over local incoming messages, with a separate manual `unread_reminder` flag
 - Message records preserve ordered `ContextInfo` mentioned JIDs from live and history-sync messages; paginated message responses return `mentionedJids: []` when there are no mentions, while retaining the original LID/phone JID values for existing alias resolution.
-- Group participant backend (#34): joined-group snapshots and explicit history participant records persist normalized phone/LID identities and ranks; live membership/role changes update SQLite and invalidate chats. History is insert-only and does not erase members or overwrite ranks. Existing chat responses include group-only numeric `rank` and safe name/identifier fallbacks. Frontend rendering is tracked in [#72](https://github.com/Dan1718/watauri/issues/72).
+- Group participant backend (#34): joined-group snapshots and explicit history participant records persist normalized phone/LID identities and ranks; live membership/role changes update SQLite and invalidate chats. History is insert-only and does not erase members or overwrite ranks. Existing chat responses include group-only numeric `rank` and safe name/identifier fallbacks. The frontend displays members and roles as implemented in [#72](https://github.com/Dan1718/watauri/issues/72).
 - Durable departure markers prevent stale history from resurrecting observed departures, survive restarts, and follow mapped aliases. Live rejoins clear markers; requested snapshots can restore explicitly listed members only when no newer departure was processed after request start. Unsolicited snapshots cannot clear markers.
 - Complete roster reconciliation remains future work: snapshots do not prune absent members or guard all rank changes against live events; unknown mappings/missed events and pre-upgrade departures cannot be fully reconciled.
-- History sync currently performs many per-row SQLite writes; batch inserts/transactions are needed for large initial syncs
+- History sync batches SQLite writes for large initial syncs.
 - Contact/group avatars (#35): persist opaque asset IDs and WhatsApp picture IDs, atomically store bounded raster downloads with runtime data, serve only validated local assets, and refresh/remove them on picture events.
 - Later safety net: merge existing duplicate direct chats/messages when `jid_mappings` shows an `@lid` chat and an `@s.whatsapp.net` chat belong to the same person. Full resets plus canonicalized writes should avoid most duplicates, so this is lower priority.
 
@@ -114,9 +113,9 @@
 | Receipt events | Emit invalidations when message statuses change | ✅ Done |
 | Chat events | Emit invalidations when chat metadata changes | ✅ Done |
 | Sync events | Emit history sync progress and resync invalidations | ✅ Done |
-| Frontend reconnect | Add EventSource reconnect and polling fallback behavior | ✅ Done |
+| Frontend reconnect | Refresh chat summaries when EventSource reconnects | ✅ Done |
 
-**Deliverable**: Real chats and messages appear in the UI (with fallback JID names). SSE invalidations trigger focused message refreshes and chat-list refreshes; polling remains the fallback.
+**Deliverable**: Real chats and messages appear in the UI (with fallback JID names). SSE invalidations trigger focused message refreshes and chat-list refreshes.
 
 ---
 
@@ -126,11 +125,11 @@
 | ---- | ----------------------------------------------------------------------------- | ------ |
 | 4.1  | Send messages: `POST /api/chats/{id}/send` → `client.SendMessage()`           | ✅ Done |
 | 4.2  | Typing indicators: `POST /api/chats/{id}/typing` → `client.SendChatPresence()` | 🔜 Planned |
-| 4.3  | Read receipts: mark read on chat open with optional receipt suppression       | ✅ Done |
-| 4.4  | Attachments: Tauri file dialog → whatsmeow media upload                       | 🔜 Planned |
+| 4.3  | Read receipts: mark visible inbound messages as read       | ✅ Done |
+| 4.4  | Attachments: Tauri file dialog → whatsmeow media upload                       | ✅ Done |
 | 4.5  | Archive / star: persist to SQLite + sync via whatsmeow app state              | 🔜 Planned |
-| 4.6  | Reactions: send/receive message reactions via whatsmeow                       | 🔜 Planned |
-| 4.7  | Desktop notifications: Tauri notification plugin on incoming messages         | 🔜 Planned |
+| 4.6  | Reactions: send, receive and sync message reactions via whatsmeow | ✅ Done |
+| 4.7  | Desktop notifications: Tauri notification plugin on incoming messages         | ✅ Done |
 
 **Deliverable**: Feature-complete basic messaging client.
 
@@ -150,7 +149,7 @@ These are the project's actual goals per the README. Ordered by priority:
 | 6        | **Multiple accounts**                                 | Multiple whatsmeow clients, separate SQLite DBs, account switcher UI            |
 | 7        | **Privacy controls** (suppress typing/read receipts)  | Intercept outgoing presence signals in whatsmeow event pipeline                 |
 | 8        | **One-time media handling**                           | Detect view-once messages, controlled UX for viewing                            |
-| 9        | **Better downloading / export**                       | Bulk media download, organized exports                                          |
+| 9        | **Better downloading / export**                       | Desktop and browser bulk download implemented, organized exports pending      |
 
 Each risky feature should be behind a **feature flag** and isolated from core protocol code.
 
@@ -192,7 +191,6 @@ Each risky feature should be behind a **feature flag** and isolated from core pr
 | Bruno collection | 24 `.bru` files under `docs/bruno/` (7 original + 17 planned) |
 | Cross-compilation | Go build script and binary naming for target triple; user-data storage uses `modernc.org/sqlite` (no CGo), while whatsmeow session storage imports `mattn/go-sqlite3` |
 | Blank-screen fixes | `getCurrentWindow()` try-catch, null-participant guards, message URL path fix |
-| SSE deferred | `GET /api/events` was dropped earlier; polling remains as the temporary replacement until SSE is reintroduced |
 | Chat display name | `chatName()` helper — derives from JID when name/participants are null |
 | Message pagination | Cursor-based `GET /api/chats/{id}` pagination with older-page and delta polling support |
 | Message send hardening | JSON validation, max text size, structured errors, local persistence, and status update after send |

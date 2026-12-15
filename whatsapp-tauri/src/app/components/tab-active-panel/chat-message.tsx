@@ -4,7 +4,8 @@ import { MessageText, type MentionTarget } from "./message-text";
 import { QuotePreview, useActions, MessageMenu, getContactColor } from "./message-actions";
 import { MediaPreview } from "./media";
 import { useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { saveFile } from "./browser-media";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { isUnreadInbound } from "../../read-marking/read-batches";
 import { Message } from "@/app/context/chats-provider";
 import { formatTime } from "@/app/utils";
@@ -27,9 +28,10 @@ function AttachmentDownload({ chatJid, id, filename, mediaType }: {
     setIsDownloading(true);
     setError(null);
     try {
-      await invoke("save_attachment", { chatId: chatJid, messageId: id, filename });
+      if (isTauri()) await invoke("save_attachment", { chatId: chatJid, messageId: id, filename });
+      else await saveFile(chatJid, { messageId: id, filename });
     } catch (error) {
-      setError(typeof error === "string" ? error : "Could not save attachment. Try again.");
+      setError(error instanceof Error ? error.message : typeof error === "string" ? error : "Could not save attachment. Try again.");
     } finally {
       setIsDownloading(false);
     }

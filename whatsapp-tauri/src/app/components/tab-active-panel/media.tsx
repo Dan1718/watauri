@@ -1,10 +1,10 @@
 /* Local data and blob URLs cannot use the Next.js image optimizer. */
 /* eslint-disable @next/next/no-img-element */
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
-import { Channel, invoke } from "@tauri-apps/api/core";
+import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 
-type Item = { messageId: string; filename: string };
-type Result = { id: string; error: string | null };
+import { previewBytes, saveZip, type Item, type Result } from "./browser-media";
+import { fetchAttachment, type AttachmentMetadata as Metadata } from "../../backend";
 type Batch = { chatId: string; items: Item[]; results: Result[]; running: boolean; error?: string };
 const Selection = createContext<{
   items: Item[];
@@ -17,11 +17,17 @@ export function MediaSelection({ chatId, children, header }: { chatId: string; c
   useEffect(() => setItems(null), [chatId]);
 
   async function save(id: string, files: Item[]) {
-    const progress = new Channel<Result>();
     setBatch({ chatId: id, items: files, results: [], running: true });
-    progress.onmessage = result => setBatch(prev => prev?.running && prev.items === files ? { ...prev, results: [...prev.results, result] } : prev);
+    const report = (result: Result) => setBatch(prev => prev?.running && prev.items === files ? { ...prev, results: [...prev.results, result] } : prev);
     try {
-      const saved = await invoke<Result[] | null>("save_attachments", { chatId: id, items: files, progress });
+      let saved: Result[] | null;
+      if (isTauri()) {
+        const progress = new Channel<Result>();
+        progress.onmessage = report;
+        saved = await invoke<Result[] | null>("save_attachments", { chatId: id, items: files, progress });
+      } else {
+        saved = await saveZip(id, files, report);
+      }
       if (saved) setItems(null);
       setBatch(saved ? { chatId: id, items: files, results: saved, running: false } : batch);
     } catch (error) {
@@ -40,7 +46,7 @@ export function MediaSelection({ chatId, children, header }: { chatId: string; c
     {(items || batch) && <div className="flex flex-wrap items-center justify-end gap-3 bg-raised px-4 py-1 text-sm text-white">
       {batch && <div className="mr-auto max-h-32 overflow-auto" role="status">
         {batch.error ?? (batch.running ? `Downloading ${batch.results.length} of ${batch.items.length}…`
-          : `${batch.results.length - failed.length} saved · ${failed.length} failed`)}
+          : `${batch.results.length - failed.length} ${isTauri() ? "saved" : "in ZIP"} · ${failed.length} failed`)}
         {failed.map(file => <p className="text-red-300" key={file.messageId}>
           {file.filename} — {batch.results.find(r => r.id === file.messageId)?.error}
         </p>)}
@@ -51,7 +57,7 @@ export function MediaSelection({ chatId, children, header }: { chatId: string; c
       </div>}
       {!batch?.running && items && <>
         <span>{items.length} selected</span>
-        <button className="text-emerald-300 disabled:opacity-40" disabled={!items.length} onClick={() => void save(chatId, items)}>Download</button>
+        <button className="text-emerald-300 disabled:opacity-40" disabled={!items.length} onClick={() => void save(chatId, items)}>{isTauri() ? "Download" : "Download ZIP"}</button>
         <button onClick={() => setItems(null)}>Cancel</button>
       </>}
     </div>}
@@ -59,7 +65,7 @@ export function MediaSelection({ chatId, children, header }: { chatId: string; c
   </Selection.Provider>;
 }
 
-type Metadata = { size: number; mime: string; thumbnail: string | null };
+
 
 export function MediaPreview({ chatId, messageId, filename, kind }: Item & { chatId: string; kind: string }) {
   const selection = useContext(Selection);
@@ -72,7 +78,10 @@ export function MediaPreview({ chatId, messageId, filename, kind }: Item & { cha
   const oversized = (metadata?.size ?? 0) > 32 * 1024 * 1024;
   useEffect(() => {
     active.current = true;
-    invoke<Metadata>("attachment_metadata", { chatId, messageId })
+    const request = isTauri()
+      ? invoke<Metadata>("attachment_metadata", { chatId, messageId })
+      : fetchAttachment(chatId, messageId, true).then(response => response.json() as Promise<Metadata>);
+    request
       .then(data => { if (active.current) setMetadata(data); })
       .catch(() => { if (active.current) setMetadata({ size: 0, mime: "", thumbnail: null }); });
     return () => { active.current = false; };
@@ -83,7 +92,9 @@ export function MediaPreview({ chatId, messageId, filename, kind }: Item & { cha
     setLoading(true);
     setFailed(false);
     try {
-      const bytes = await invoke<ArrayBuffer>("preview_attachment", { chatId, messageId });
+      const bytes = isTauri()
+        ? await invoke<ArrayBuffer>("preview_attachment", { chatId, messageId })
+        : await previewBytes(chatId, messageId);
       if (!active.current) return;
       const type = metadata?.mime.startsWith(kind + "/") ? metadata.mime : "";
       setUrl(URL.createObjectURL(new Blob([bytes], { type })));

@@ -94,6 +94,7 @@ export type BackendChat = {
   canSend: boolean;
   isPinned: boolean;
   isMuted: boolean;
+  unreadReminder?: boolean;
   isStarred?: boolean;
   isCommunity?: boolean;
   groupMetadata?: BackendGroupMetadata;
@@ -122,6 +123,20 @@ export const setBackendChatMuted = (chatId: string, muted: boolean) =>
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ muted }),
+  });
+
+export const setUnreadReminder = (chatId: string, enabled: boolean) =>
+  request<void>(`/api/chats/${encodeURIComponent(chatId)}/reminder`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ enabled }),
+  });
+
+export const saveReceiptPreference = (enabled: boolean) =>
+  request<void>("/api/read-receipts", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ enabled }),
   });
 
 export const getBackendProfile = (signal?: AbortSignal) =>
@@ -176,3 +191,16 @@ export const markBackendChatRead = (chatId: string, sendReceipt: boolean, messag
     body: JSON.stringify(messageIds.length ? { sendReceipt, messageIds } : { sendReceipt }),
   });
 };
+
+export type AttachmentMetadata = { size: number; mime: string; thumbnail: string | null };
+
+export async function fetchAttachment(chatId: string, messageId: string, metadata = false) {
+  const query = new URLSearchParams({ chatId });
+  if (metadata) query.set("preview", "metadata");
+  const response = await fetch(`${API_BASE}/api/media/${encodeURIComponent(messageId)}?${query}`);
+  if (!response.ok) {
+    const details = await response.json().catch(() => null);
+    throw new Error(details?.error || `Attachment request failed (${response.status})`);
+  }
+  return response;
+}

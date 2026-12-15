@@ -4,10 +4,9 @@ export function canReadConversation(active: boolean, visibility: string, focused
   return active && visibility === "visible" && focused;
 }
 
-// Positive intersection, clipped to both the scroller and the browser window.
-// Touching an edge or being mounted in Virtuoso overscan does not count.
+// A tall message qualifies once its bottom edge is inside the visible area.
 export function intersectsViewport(row: ViewportRect, viewport: ViewportRect, width: number, height: number) {
-  return Math.min(row.bottom, viewport.bottom, height) > Math.max(row.top, viewport.top, 0) &&
+  return row.bottom <= Math.min(viewport.bottom, height) && row.bottom > Math.max(row.top, viewport.top, 0) &&
     Math.min(row.right, viewport.right, width) > Math.max(row.left, viewport.left, 0);
 }
 

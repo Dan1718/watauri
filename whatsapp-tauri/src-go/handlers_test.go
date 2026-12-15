@@ -99,7 +99,7 @@ func TestMessageMentionsPersistAndReturnInOrder(t *testing.T) {
 	}
 }
 
-func TestOldestUnreadAnchorUsesSnapshotMembership(t *testing.T) {
+func TestNewerRecordedReadSupersedesSnapshot(t *testing.T) {
 	newTestStore(t)
 	messages := []Message{
 		{ID: "m1", ChatJID: "c1", SenderID: "alice", Text: "old inbound", Timestamp: "2026-07-21T10:01:00Z", Status: "received"},
@@ -128,24 +128,16 @@ func TestOldestUnreadAnchorUsesSnapshotMembership(t *testing.T) {
 	if !page.HasOlder || page.HasNewer {
 		t.Fatalf("hasOlder = %v, hasNewer = %v; want true, false", page.HasOlder, page.HasNewer)
 	}
-	if page.Messages[2].ID != "m5" {
-		t.Fatalf("anchor message = %q, want the 2nd newest inbound message m5", page.Messages[2].ID)
+	if page.AnchorMessageID != "" {
+		t.Fatalf("unexpected anchor %q", page.AnchorMessageID)
 	}
-	inboundAtOrAfterAnchor := 0
-	for _, message := range page.Messages[2:] {
-		if !message.IsFromMe {
-			inboundAtOrAfterAnchor++
-		}
-	}
-	if inboundAtOrAfterAnchor != 2 {
-		t.Fatalf("inbound messages from anchor through latest = %d, want 2", inboundAtOrAfterAnchor)
-	}
+	assertUnreadCount(t, "c1", 0)
 }
 
-func TestGroupUnreadMembershipSurvivesOutOfOrderReads(t *testing.T) {
+func TestGroupBoundaryNeverMovesBackwards(t *testing.T) {
 	newTestStore(t)
 	const chatID = "123@g.us"
-	if err := store.UpsertHistoryChat(Chat{ID: chatID, UnreadCount: 3, UnreadCountSet: true}); err != nil {
+	if err := store.UpsertHistoryChat(Chat{ID: chatID, UnreadCount: 2, UnreadCountSet: true}); err != nil {
 		t.Fatal(err)
 	}
 	history := []Message{
@@ -164,22 +156,22 @@ func TestGroupUnreadMembershipSurvivesOutOfOrderReads(t *testing.T) {
 	if first.AnchorMessageID != "boundary" || !first.HasNewer || first.NewerCursor == nil {
 		t.Fatalf("unexpected first window: %#v", first)
 	}
-	if count, err := store.MarkChatRead(chatID, []string{"old", "latest"}); err != nil || count != 2 {
-		t.Fatalf("viewport count = %d, err = %v; want 2", count, err)
+	if count, err := store.MarkChatRead(chatID, []string{"old", "latest"}); err != nil || count != 0 {
+		t.Fatalf("viewport count = %d, err = %v; want 0", count, err)
 	}
 	_, page := getMessagePage(t, "/api/chats/"+chatID+"?limit=2&anchor=oldestUnread")
-	if page.AnchorMessageID != "boundary" {
-		t.Fatalf("anchor = %q after newer read; want boundary", page.AnchorMessageID)
+	if page.AnchorMessageID != "" {
+		t.Fatalf("anchor = %q after newer read; want none", page.AnchorMessageID)
 	}
-	if count, err := store.markChatRead(chatID, []string{"boundary", "boundary", "old"}, false, true); err != nil || count != 1 {
-		t.Fatalf("linked-device count = %d, err = %v; want 1", count, err)
+	if count, err := store.MarkChatRead(chatID, []string{"boundary", "boundary", "old"}); err != nil || count != 0 {
+		t.Fatalf("linked-device count = %d, err = %v; want 0", count, err)
 	}
-	if count, err := store.markChatRead(chatID, nil, true, false); err != nil || count != 0 {
+	if count, err := store.readThrough(chatID, nil, true, false); err != nil || count != 0 {
 		t.Fatalf("whole-chat count = %d, err = %v; want 0", count, err)
 	}
 }
 
-func TestUnreadMigrationKeepsRecordedReadsAndMissingHistory(t *testing.T) {
+func TestUnreadMigrationKeepsRecordedReadsAndCountsOnlyLocalHistory(t *testing.T) {
 	newTestStore(t)
 	for _, message := range []Message{
 		{ID: "old", ChatJID: "a", Timestamp: "2026-07-21T10:01:00Z", Status: "received"},
@@ -191,20 +183,24 @@ func TestUnreadMigrationKeepsRecordedReadsAndMissingHistory(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := store.db.Exec(`UPDATE messages SET unread = NULL; UPDATE chats SET unread_count = 2`); err != nil {
+	if _, err := store.db.Exec(`DROP VIEW message_state; DROP INDEX messages_unread_idx;
+ ALTER TABLE messages ADD COLUMN unread INTEGER;
+ ALTER TABLE chats ADD COLUMN unread_count INTEGER DEFAULT 2;
+ UPDATE messages SET unread=1 WHERE chat_jid='a';
+ UPDATE chats SET last_read_timestamp=NULL,last_read_message_id=NULL`); err != nil {
 		t.Fatal(err)
 	}
 	for range 2 {
 		if err := store.migrate(); err != nil {
 			t.Fatal(err)
 		}
-		for chat, want := range map[string]int{"a": 1, "b": 2} {
+		for chat, want := range map[string]int{"a": 0, "b": 1} {
 			count, err := store.MarkChatRead(chat, nil)
 			if err != nil || count != want {
 				t.Fatalf("%s unread count = %d, err = %v; want %d", chat, count, err, want)
 			}
 			rows, err := store.GetUnreadInboundMessages(chat, nil)
-			if err != nil || len(rows) != 1 || (chat == "a" && rows[0].ID != "boundary") {
+			if err != nil || len(rows) != want {
 				t.Fatalf("%s unread rows = %#v, err = %v", chat, rows, err)
 			}
 		}
@@ -218,7 +214,7 @@ func TestOldestUnreadAnchorUsesLatestPageWhenUnreadCountIsZero(t *testing.T) {
 		Message{ID: "m2", Timestamp: "2026-07-21T10:02:00Z"},
 		Message{ID: "m3", Timestamp: "2026-07-21T10:03:00Z"},
 	)
-	if err := store.UpsertChat(Chat{ID: "c1", UnreadCountSet: true}); err != nil {
+	if _, err := store.MarkChatRead("c1", []string{"m3"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -532,7 +528,7 @@ func TestMigrateAddsChatAndGroupMetadataWithoutLosingExistingData(t *testing.T) 
 	var name string
 	var unreadCount, archived, starred, pinned, muted int
 	var avatarID, muteUntil sql.NullString
-	if err := db.QueryRow(`SELECT name, unread_count, is_archived, is_starred, avatar_id, is_pinned, is_muted, mute_until FROM chats WHERE jid = 'group@g.us'`).Scan(
+	if err := db.QueryRow(`SELECT name, initial_unread, is_archived, is_starred, avatar_id, is_pinned, is_muted, mute_until FROM chats WHERE jid = 'group@g.us'`).Scan(
 		&name, &unreadCount, &archived, &starred, &avatarID, &pinned, &muted, &muteUntil,
 	); err != nil {
 		t.Fatal(err)
@@ -668,7 +664,7 @@ func TestGetChatsOmitsLastMessageWithoutStoredMessage(t *testing.T) {
 	}
 }
 
-func TestUpsertChatPreservesUnreadCountUnlessAuthoritative(t *testing.T) {
+func TestSnapshotWithoutLocalMessagesHasZeroUnread(t *testing.T) {
 	newTestStore(t)
 	if err := store.UpsertChat(Chat{ID: "c1", UnreadCount: 5, UnreadCountSet: true}); err != nil {
 		t.Fatal(err)
@@ -676,10 +672,8 @@ func TestUpsertChatPreservesUnreadCountUnlessAuthoritative(t *testing.T) {
 	if err := store.UpsertChat(Chat{ID: "c1"}); err != nil {
 		t.Fatal(err)
 	}
-	assertUnreadCount(t, "c1", 5)
+	assertUnreadCount(t, "c1", 0)
 
-	// An authoritative sync value of zero is meaningful and must overwrite the
-	// existing count, unlike a metadata-only upsert with the default zero value.
 	if err := store.UpsertChat(Chat{ID: "c1", UnreadCountSet: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -695,25 +689,25 @@ func TestInsertMessageUnreadCountPolicy(t *testing.T) {
 	if err := store.InsertMessage(message, false); err != nil {
 		t.Fatal(err)
 	}
-	assertUnreadCount(t, "c1", 3)
+	assertUnreadCount(t, "c1", 1)
 
 	outgoing := Message{ID: "outgoing", ChatJID: "c1", SenderID: "me", Timestamp: "2026-07-21T10:01:00Z", IsFromMe: true}
 	if err := store.InsertMessage(outgoing, true); err != nil {
 		t.Fatal(err)
 	}
-	assertUnreadCount(t, "c1", 3)
+	assertUnreadCount(t, "c1", 0)
 
 	liveInbound := Message{ID: "live-inbound", ChatJID: "c1", SenderID: "sender", Timestamp: "2026-07-21T10:02:00Z"}
 	if err := store.InsertMessage(liveInbound, true); err != nil {
 		t.Fatal(err)
 	}
-	assertUnreadCount(t, "c1", 4)
+	assertUnreadCount(t, "c1", 1)
 
 	// Replayed events are ignored by INSERT OR IGNORE and cannot increment twice.
 	if err := store.InsertMessage(liveInbound, true); err != nil {
 		t.Fatal(err)
 	}
-	assertUnreadCount(t, "c1", 4)
+	assertUnreadCount(t, "c1", 1)
 	var storedRows int
 	if err := store.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE id = ?`, liveInbound.ID).Scan(&storedRows); err != nil {
 		t.Fatal(err)
@@ -744,7 +738,7 @@ func TestDesktopNotificationUsesExactMessageAndRespectsMute(t *testing.T) {
 	newTestStore(t)
 	insertTestMessages(t,
 		Message{ID: "incoming", Text: "the matching message", Timestamp: "2026-07-21T10:01:00Z", Status: "received"},
-		Message{ID: "outgoing", Text: "my reply", Timestamp: "2026-07-21T10:02:00Z", Status: "sent", IsFromMe: true},
+		Message{ID: "outgoing", Text: "previous reply", Timestamp: "2026-07-21T10:00:00Z", Status: "sent", IsFromMe: true},
 	)
 	getNotification := func(id string, wantStatus int) *httptest.ResponseRecorder {
 		t.Helper()
@@ -821,6 +815,9 @@ func TestDesktopNotificationUsesSavedNameFromLinkedContact(t *testing.T) {
 func TestOfflineStartupServesVerifiedCacheAndPausesWrites(t *testing.T) {
 	newTestStore(t)
 	insertTestMessages(t, Message{ID: "cached", Timestamp: "2025-01-01T00:00:00Z", Text: "cached text"})
+	if err := store.InsertMessage(Message{ID: "offline", ChatJID: "123@s.whatsapp.net", Timestamp: "2025-01-01T00:00:00Z"}, true); err != nil {
+		t.Fatal(err)
+	}
 	oldWA := wa
 	t.Cleanup(func() { wa = oldWA })
 	wa = &WAManager{store: store, status: "unauthenticated"}
@@ -840,7 +837,7 @@ func TestOfflineStartupServesVerifiedCacheAndPausesWrites(t *testing.T) {
 	}{
 		{"GET", "/api/chats", handleChats, 200},
 		{"GET", "/api/chats/c1", handleMessages, 200},
-		{"POST", "/api/chats/c1/read", handleMessages, 503},
+		{"POST", "/api/chats/123@s.whatsapp.net/read", handleMessages, 200},
 		{"POST", "/api/chats/c1/send", handleMessages, 503},
 	} {
 		result := httptest.NewRecorder()

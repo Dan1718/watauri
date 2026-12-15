@@ -110,7 +110,7 @@ Returns local account availability, the WhatsApp connection state, and any avail
 | `error` | Explanatory message for an outdated client, unavailable cache, or ended session |
 
 - A verified stored session can browse cached chats and paginated messages as soon as the local API starts. Version lookup, connection, and history sync run in the background. The backend falls back to the built-in client version when lookup fails.
-- While paired and offline, the chat and message GET endpoints keep serving SQLite data. Send and read-marking requests return `503` until WhatsApp connects. Realtime and history updates refresh the same local data when available. History inserts preserve existing message IDs and leave the current preview intact for equal or older timestamps.
+- While paired and offline, the chat and message GET endpoints keep serving SQLite data. Local read marking remains available. Sending returns `503` until WhatsApp connects. Realtime and history updates refresh the same local data when available. History inserts preserve existing message IDs and leave the current preview intact for equal or older timestamps.
 - Logout, reset, and revocation remove access to the cache and return `session_ended` for the current process. Restart WaTauri to create a new pairing session. Account-scoped API requests return `401` until a session is verified. The cache records its owning account and can be reopened by that account. A legacy cache with an existing session adopts that session's account on upgrade.
 - A populated legacy cache without a saved session has no verifiable owner. A mismatched account or an unverifiable cache returns `cache_unavailable`. Use a separate backend data directory to pair a different account and keep the previous cache on disk.
 - Pairing starts only in `unauthenticated`. The initial QR preparation times out after 30 seconds. Once a QR is available, WhatsApp's QR-channel terminal events determine the outcome. Pairing errors clear the QR and allow a retry.
@@ -240,7 +240,9 @@ Returns all chats for the authenticated user from local SQLite storage.
 - Group chats include a nested `groupMetadata` object when group metadata has been received. It includes available description, owner/creation, restrictions, disappearing-message, approval, community relationship, suspension, and deletion fields. The existing top-level `isAnnouncement` and `isSuspended` values remain compatibility aliases.
 - Group metadata is populated from joined-group sync, available history-sync conversation fields, and live group-info events. Partial updates modify only supplied values; absent fields preserve stored values.
 - A `lastMessage`, when present, is loaded from its stored message row and includes its chat JID, sender, text, timestamp, status, media type when non-empty, and `isFromMe` value. If the chat references a missing message row, `lastMessage` is omitted.
-- Metadata-only chat updates preserve the stored `unreadCount`. History-sync snapshots set it until the chat has a stored read inbound message. After that, history sync preserves the current count and stores imported inbound messages strictly older than the newest read inbound message as read. Only newly inserted live inbound messages increment the count.
+- The sidebar, notification badge, message pages and oldest unread anchor use the same SQLite boundary. Count only stored inbound messages ordered after `(chats.last_read_timestamp, chats.last_read_message_id)` by nanosecond timestamp and binary ID. The boundary only advances. Outgoing delivery status stays separate.
+- `initial_unread` is a temporary history hint. The first snapshot skips that many newest incoming messages to locate a read position. Until the position is known, only locally available rows contribute to the badge. Live arrivals extend the hint. Missing snapshot data defaults existing history to read. A local read, linked-device read or live outgoing message establishes a boundary even during import.
+- Migration uses the latest recorded inbound read or cleared flag, falling back to the legacy count for older databases. It drops the independent count and flags in the same transaction.
 - Real-time invalidations are streamed over `GET /api/events`; the frontend refreshes the chat list on connection and relevant events, without a polling fallback when SSE is disconnected.
 
 **Status**: Implemented (`GET`, SQLite-backed)
@@ -291,7 +293,7 @@ Unknown chat IDs currently return an empty message page (`200`), not `404`.
 - Message responses include `mentionedJids`, an ordered array of the JIDs listed in the message payload's `ContextInfo`. Messages without mention metadata return an empty array. Live messages and parsed history-sync messages use the same extraction and persistence path.
 - Parsed history messages are inserted per conversation in one SQLite transaction. Duplicate IDs preserve existing message content, each inserted message receives a distinct revision, FTS triggers still index each inserted message, and the conversation's last-message summary is updated once for the newest imported message.
 - Mention JIDs are retained as supplied by WhatsApp, including LIDs. Existing LID/phone-JID mappings remain available in group-participant identity data so callers can match aliases to saved contacts or use the full phone JID as a fallback identifier.
-- The `unread` field identifies eligible inbound rows. The badge can also include history messages that have yet to arrive. If there is no stored unread row, the anchor request returns the latest page without an anchor. On migration, the stored count seeds the newest inbound range, and recorded reads inside that range are deducted without adding older rows.
+- The `message_state` view derives `unread` for each inbound row. The oldest unread request falls back to the latest page without an anchor when no local unread row exists.
 
 **Status**: Implemented (`GET`; SQLite, pagination, oldest-unread anchor)
 
@@ -299,9 +301,13 @@ Unknown chat IDs currently return an empty message page (`200`), not `404`.
 
 ### `POST /api/chats/:id/reactions`
 
-Send `{"id":"message-id","emoji":"👍"}` to add or replace your reaction in a direct or group chat. An empty emoji removes it. The backend resolves the original sender from that chat’s stored message and sends the reaction through WhatsApp. On acknowledgement it saves `messages.own_reaction`, advances the message revision, publishes a message update and returns `true`.
+Send `{"id":"message-id","emoji":"👍"}` to add or replace your reaction in a direct or group chat. An empty emoji removes it. The backend resolves the original sender from that chat’s stored message and sends the reaction through WhatsApp. On acknowledgement it applies the same update as a linked-device reaction and returns `true`.
 
-Message pages include `ownReaction` when set. This records reactions sent through this installation. Incoming reactions and changes made on other devices are not synchronized.
+Messages include `reactions`, an array of active reactions ordered by time and sender. Each entry contains `emoji`, `senderId` (the reactor’s JID) and `timestamp` (Unix seconds). The array is empty after the last removal. `ownReaction` remains available while the current account has a reaction, including one sent from another device.
+
+SQLite stores one row per chat, target message and reactor in `reactions`. An empty reactor key represents the bound account. Migration imports legacy `messages.own_reaction` values with timestamp zero because their original times were never saved. Live events, standalone history events and embedded history reactions use sender milliseconds for ordering. A removal keeps an empty emoji so older events cannot restore it. At equal timestamps a removal wins, then emoji text breaks ties. Missing history entries do not imply removal.
+
+Reactions can arrive before the target message. Once it exists, accepted updates advance its revision and publish a `message` SSE refresh with the target ID, subject to normal history coalescing. Reactions never increment unread counts or create timeline messages.
 
 ### `GET /api/chats/:id/pins` and `POST /api/chats/:id/pins`
 
@@ -384,16 +390,13 @@ Sends a typing/presence indicator.
 
 ### `POST /api/chats/:id/read`
 
-Marks selected unread inbound messages or clears the unread state for a whole chat.
+Advances the read position through the newest matching local message. Omit `messageIds` or pass an empty list to read through the latest stored message. A successful response includes the remaining `unreadCount`.
 
-**Response `200`**
-
-**Request**: Optional JSON body with `sendReceipt` and `messageIds`.
-
-**Behavior**:
-- The focused chat sends explicit IDs for eligible messages that enter its viewport. The desktop client requests a whole-chat read only after reaching the end of the loaded timeline and confirming there are no newer pages.
-- Calls `wa.client.MarkRead()` for eligible stored messages when `sendReceipt` is enabled.
-- Updates unread membership and the local badge in one transaction. A whole-chat request also clears the remaining count for missing history, while preserving new unread rows that arrived during receipt dispatch. Linked-device `read-self` receipts use the same membership and counter update.
+- The focused desktop chat requires a message’s bottom edge to stay visible for 200 ms. The New divider stays at its original message until the chat closes.
+- Every earlier inbound message becomes read. Changed rows receive distinct revisions for paginated refreshes. Linked-device `read-self` events advance the same position without echoing receipts.
+- With receipts enabled, the transaction queues newly covered IDs unless the request specifies `sendReceipt: false`. Local reads work offline. The worker batches by chat and sender and retries failed attempts after 30 seconds.
+- `POST /api/read-receipts` accepts `{"enabled":false}` to disable receipts and discard queued IDs. Re-enabling only applies to future reads. The desktop supplies its existing preference at startup.
+- `POST /api/chats/:id/reminder` accepts `{"enabled":true}` to set an independent `unreadReminder` in the chat list and Unread filter. Clear it with `false`. Neither operation changes the read position or sends receipts.
 
 **Status**: Implemented (`POST`; optional `sendReceipt` and `messageIds` body)
 
@@ -540,9 +543,11 @@ The send endpoint claims the token and uploads the staged file to WhatsApp using
 
 ### `GET /api/media/{messageId}?chatId={chatId}`
 
-Retrieves a sent or received attachment from WhatsApp using the message ID and chat ID. The local desktop client uses this endpoint for explicit previews and saves. Requests must come from a loopback address with host `127.0.0.1:8090` and no `Sec-Fetch-Site` header. Success returns a binary response with an attachment filename.
+Retrieves a sent or received attachment from WhatsApp using the message ID and chat ID. All requests require a paired account and a loopback connection. Native requests use host `127.0.0.1:8090` without Origin or Sec-Fetch-Site. Browser requests can use host `localhost:8090` or `127.0.0.1:8090`. The server allows only HTTP origins on localhost or 127.0.0.1 at port 3000 or 1420 and returns that exact origin on both success and account errors. Success returns a binary response with an attachment filename.
 
-Add `&preview=metadata` for a local SQLite lookup without a WhatsApp download. The JSON response contains `mime`, declared byte `size` (zero if unknown), and `thumbnail` (base64 JPEG or null). New image and video references retain embedded thumbnails up to 128 KiB. Older references and sends without thumbnails support on-demand previews. The desktop client limits full previews to 32 MiB and releases blob URLs when the preview closes or unmounts.
+Add `&preview=metadata` for a local SQLite lookup without a WhatsApp download. The JSON response contains `mime`, declared byte `size` (zero if unknown), and `thumbnail` (base64 JPEG or null). New image and video references retain embedded thumbnails up to 128 KiB. Older references and sends without thumbnails support on-demand previews. Each client limits full previews to 32 MiB and releases blob URLs when the preview closes or unmounts.
+
+Browsers use a file input for uploads and a blob URL for individual downloads. Bulk downloads fetch files sequentially and package successful files in `attachments.zip` in browser memory. Duplicate names receive a numeric prefix. Failed items can be retried separately.
 
 For bulk saves, Tauri prompts for a directory once and requests each selected message sequentially. The sidecar uses its usual temporary staging file and removes it after serving the request. Tauri writes a temporary file in the chosen directory and commits it without overwriting existing files, adding a numbered suffix on collision. Each result is reported separately. Retry asks for a directory again and processes only failed items.
 
@@ -734,7 +739,7 @@ Perform an action on multiple messages at once.
 
 ### Current registered routes
 
-Registered routes are `GET /health`, `GET /api/chats`, `GET /api/chats/:id`, `POST /api/chats/:id/send`, `POST /api/chats/:id/read`, `GET /api/contacts`, `GET /api/profile`, `GET /api/auth/status`, `POST /api/auth/start`, `POST /api/auth/logout`, and `POST /api/auth/reset`. Other endpoint descriptions above are proposed contracts, not live routes.
+Registered routes are `GET /health`, `GET /api/chats`, `GET /api/chats/:id`, `POST /api/chats/:id/send`, `POST /api/chats/:id/read`, `POST /api/read-receipts`, `POST /api/chats/:id/reminder`, `GET /api/contacts`, `GET /api/profile`, `GET /api/auth/status`, `POST /api/auth/start`, `POST /api/auth/logout`, and `POST /api/auth/reset`. Other endpoint descriptions above are proposed contracts, not live routes.
 
 ### Error Responses
 

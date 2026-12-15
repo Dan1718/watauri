@@ -76,10 +76,7 @@ func TestHistorySyncPreservesLocalReadState(t *testing.T) {
 	if err := store.UpsertHistoryChat(snapshot); err != nil {
 		t.Fatal(err)
 	}
-	var count int
-	if err := store.db.QueryRow(`SELECT unread_count FROM chats WHERE jid = 'c1'`).Scan(&count); err != nil || count != 1 {
-		t.Fatalf("unread count after snapshot = %d, err = %v; want 1", count, err)
-	}
+	assertUnreadCount(t, "c1", 1)
 	history := []Message{
 		{ID: "older", ChatJID: "c1", Timestamp: "2025-01-01T00:00:01Z", Status: "received"},
 		{ID: "same-time", ChatJID: "c1", Timestamp: viewed.Timestamp, Status: "received"},
@@ -88,14 +85,11 @@ func TestHistorySyncPreservesLocalReadState(t *testing.T) {
 	if _, err := store.InsertHistoryMessages(history, nil); err != nil {
 		t.Fatal(err)
 	}
-	for id, want := range map[string]string{"older": "read", "same-time": "received", "newer": "received", "live": "received"} {
-		var status string
-		if err := store.db.QueryRow(`SELECT status FROM messages WHERE id = ?`, id).Scan(&status); err != nil || status != want {
-			t.Fatalf("%s status = %q, err = %v; want %q", id, status, err, want)
-		}
-	}
-	if err := store.db.QueryRow(`SELECT unread_count FROM chats WHERE jid = 'c1'`).Scan(&count); err != nil || count != 1 {
-		t.Fatalf("unread count after import = %d, err = %v; want 1", count, err)
+	// Same-time sorts before viewed. The newer imported row and live row are unread.
+	assertUnreadCount(t, "c1", 2)
+	rows, err := store.GetUnreadInboundMessages("c1", nil)
+	if err != nil || ids(rows) != "newer,live" {
+		t.Fatalf("unread=%v err=%v", rows, err)
 	}
 }
 

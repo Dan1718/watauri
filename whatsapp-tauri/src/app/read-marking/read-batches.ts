@@ -20,7 +20,7 @@ export class ReadBatches {
     const next = messages.map((message) => {
       if (message.isSentFromUser || message.read || !ids.has(message.id)) return message;
       changed = true;
-      return { ...message, read: true };
+      return { ...message, read: true, unread: false };
     });
     return changed ? next : messages;
   }
@@ -46,11 +46,15 @@ export class ReadBatches {
       return this.markAll(chatId, messages, () => isActive() && canRetryAll(), () => send([]), commit, optimisticallyMark);
     }
     const visible = new Set(visibleIds);
+    let boundary = -1;
+    messages.forEach((message, index) => {
+      if (visible.has(message.id) && isUnreadInbound(message)) boundary = index;
+    });
     const confirmed = this.confirmed.get(chatId);
     const retryIds = this.retry.get(chatId) ?? new Set<string>();
     const ids = [...new Set([
-      ...messages.filter((message) =>
-      visible.has(message.id) && isUnreadInbound(message) && !confirmed?.has(message.id)
+      ...messages.slice(0, boundary + 1).filter((message) =>
+        isUnreadInbound(message) && !confirmed?.has(message.id)
       ).map(({ id }) => id),
       ...retryIds,
     ])];
@@ -59,7 +63,11 @@ export class ReadBatches {
     optimisticallyMark(ids);
     this.inFlight.add(chatId);
     try {
-      const { unreadCount } = await send(ids);
+      // The server covers skipped and unloaded messages through this ID.
+      // A retry may refer to a previous window, so preserve those IDs too.
+      const targets = new Set(retryIds);
+      if (boundary >= 0) targets.add(messages[boundary].id);
+      const { unreadCount } = await send([...targets]);
       const read = this.confirmed.get(chatId) ?? new Set<string>();
       ids.forEach((id) => read.add(id));
       this.confirmed.set(chatId, read);

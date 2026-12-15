@@ -157,6 +157,7 @@ export default function ComposerInput({
     switch (event.key) {
       case "ArrowDown":
       case "ArrowUp":
+        if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
         event.preventDefault();
         setActive((active + (event.key === "ArrowDown" ? 1 : -1) + count) % count);
         break;

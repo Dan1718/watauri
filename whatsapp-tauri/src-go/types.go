@@ -15,23 +15,30 @@ type User struct {
 	Rank        *int   `json:"rank,omitempty"` // Only populated for group participants.
 }
 
+type Reaction struct {
+	Emoji     string `json:"emoji"`
+	SenderID  string `json:"senderId"`
+	Timestamp int64  `json:"timestamp"`
+}
+
 type Message struct {
-	OwnReaction    string   `json:"ownReaction,omitempty"`
-	Quote          *Quote   `json:"quote,omitempty"`
-	Unread         bool     `json:"unread"`
-	ID             string   `json:"id"`
-	ClientSendID   string   `json:"clientSendId,omitempty"`
-	ChatJID        string   `json:"chatJid"`
-	SenderID       string   `json:"senderId"`
-	Text           string   `json:"text"`
-	Timestamp      string   `json:"timestamp"`
-	Status         string   `json:"status"`
-	MediaType      string   `json:"mediaType,omitempty"`
-	AttachmentName string   `json:"attachmentName,omitempty"`
-	MediaPayload   []byte   `json:"-"`
-	IsFromMe       bool     `json:"isFromMe"`
-	MentionedJIDs  []string `json:"mentionedJids"`
-	Revision       int64    `json:"-"`
+	Reactions      []Reaction `json:"reactions"`
+	OwnReaction    string     `json:"ownReaction,omitempty"`
+	Quote          *Quote     `json:"quote,omitempty"`
+	Unread         bool       `json:"unread"`
+	ID             string     `json:"id"`
+	ClientSendID   string     `json:"clientSendId,omitempty"`
+	ChatJID        string     `json:"chatJid"`
+	SenderID       string     `json:"senderId"`
+	Text           string     `json:"text"`
+	Timestamp      string     `json:"timestamp"`
+	Status         string     `json:"status"`
+	MediaType      string     `json:"mediaType,omitempty"`
+	AttachmentName string     `json:"attachmentName,omitempty"`
+	MediaPayload   []byte     `json:"-"`
+	IsFromMe       bool       `json:"isFromMe"`
+	MentionedJIDs  []string   `json:"mentionedJids"`
+	Revision       int64      `json:"-"`
 }
 
 type Profile struct {
@@ -108,6 +115,7 @@ type Chat struct {
 	LastMessageSender    string         `json:"-"`
 	CanSend              bool           `json:"canSend"`
 	IsPinned             bool           `json:"isPinned"`
+	UnreadReminder       bool           `json:"unreadReminder"`
 	IsMuted              bool           `json:"isMuted"`
 	IsFavorite           bool           `json:"isFavorite"`
 	IsAnnouncement       bool           `json:"isAnnouncement"`

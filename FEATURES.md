@@ -34,7 +34,7 @@ See [Chat frontend flows](./whatsapp-tauri/docs/frontend.md) for composer, messa
 | Group mentions | done | Search group members with `@` in messages, replies and captions |
 | Message replies | done | Quote messages and jump to the original |
 | Emoji | done | Pick emoji or use shortcodes in the composer. |
-| Message reactions | done | Send, receive and sync reactions across devices and message history |
+| Message reactions | done | Send, receive and sync reactions across devices and message history. Messages group matching emojis by count, show the earliest first on ties and highlight your reaction. Select your emoji again to remove it. |
 | Inline formatting | done | Preview WhatsApp formatting in the composer |
 | Message pagination | done | Cursor pagination avoids loading entire chats at once |
 | Real-time updates | done | Server-Sent Events trigger chat and message refreshes. |

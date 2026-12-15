@@ -34,6 +34,7 @@ export const sendReaction = (chat: string, id: string, emoji: string) =>
 
 export type BackendMessage = {
   ownReaction?: string;
+  reactions?: { emoji: string; senderId: string; timestamp: number }[];
   quote?: Quote;
   id: string;
   clientSendId?: string;

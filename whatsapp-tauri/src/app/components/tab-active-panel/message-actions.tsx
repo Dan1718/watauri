@@ -87,7 +87,7 @@ export function MessageActions({ chat, canSend, children }: { chat: string; canS
     if (!canSend || sending.current.has(message.id)) return;
     sending.current.add(message.id);
     try {
-      await sendReaction(chat, message.id, message.reactions?.[0]?.emoji === emoji ? "" : emoji);
+      await sendReaction(chat, message.id, message.ownReaction === emoji ? "" : emoji);
     } catch (error) {
       notify(error instanceof Error ? error.message : "Could not send reaction");
     } finally {
@@ -226,7 +226,7 @@ function ReactionBar({ message }: { message: Message }) {
     <div className="flex w-[246px] max-w-[calc(100vw-16px)] items-center justify-between rounded-full border border-white/10 bg-rail p-1 text-[19px] [&>button]:grid [&>button]:size-8 [&>button]:place-items-center [&>button]:rounded-full">
       {["👍", "❤️", "😂", "😮", "😢", "🙏"].map(emoji => (
         <button type="button" role="menuitem" key={emoji}
-          className={message.reactions?.[0]?.emoji === emoji ? "bg-selected" : ""}
+          className={message.ownReaction === emoji ? "bg-selected" : ""}
           onClick={() => actions.react(message, emoji)}>{emoji}</button>
       ))}
       <button type="button" role="menuitem" aria-label="More reactions" onClick={() => actions.pickReaction(message)}>

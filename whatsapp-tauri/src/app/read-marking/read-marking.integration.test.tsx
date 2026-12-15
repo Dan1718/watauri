@@ -131,15 +131,7 @@ async function respond(index: number, unreadCount: number) {
 }
 
 test("realtime receipts refresh only affected summaries and preserve other chats", async () => {
-  const events = new EventTarget();
-  Object.defineProperty(globalThis, "EventSource", {
-    configurable: true,
-    value: class {
-      addEventListener = events.addEventListener.bind(events);
-      removeEventListener = events.removeEventListener.bind(events);
-      close() {}
-    },
-  });
+  const events = mockRealtimeEvents();
   const base = globalThis.fetch;
   const queries: string[] = [];
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -467,4 +459,51 @@ test("reaction requests and message pages preserve the selected emoji", async ()
   await sendReaction("a", "a-1", "❤️");
   await sendReaction("a", "a-1", "");
   expect(sent).toEqual([{ id: "a-1", emoji: "❤️" }, { id: "a-1", emoji: "" }]);
+});
+
+function mockRealtimeEvents() {
+  const events = new EventTarget();
+  Object.defineProperty(globalThis, "EventSource", {
+    configurable: true,
+    value: class {
+      addEventListener = events.addEventListener.bind(events);
+      removeEventListener = events.removeEventListener.bind(events);
+      close() {}
+    },
+  });
+  return events;
+}
+
+test("reaction groups update on message events even when only ownership changes", async () => {
+  const events = mockRealtimeEvents();
+  const base = globalThis.fetch;
+  let ownReaction: string | undefined = "😂";
+  let emojis = ["😂", "❤️", "👍", "❤️"];
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const response = await base(input, init);
+    if (new URL(String(input)).pathname !== "/api/chats/a") return response;
+    const page = await response.json();
+    page.messages[0].ownReaction = ownReaction;
+    page.messages[0].reactions = emojis.map((emoji, timestamp) => ({
+      emoji, timestamp, senderId: String(timestamp),
+    }));
+    return Response.json(page);
+  }) as typeof fetch;
+  await render();
+  await open("a");
+  const refresh = () => act(async () => {
+    events.dispatchEvent(new MessageEvent("message", { data: JSON.stringify({ chatId: "a", messageIds: ["a-1"] }) }));
+  });
+  expect(current.messages[0].reactions).toEqual([
+    { emoji: "❤️", count: 2 }, { emoji: "😂", count: 1 }, { emoji: "👍", count: 1 },
+  ]);
+  expect(current.messages[0].ownReaction).toBe("😂");
+  ownReaction = "👍";
+  await refresh();
+  expect(current.messages[0].ownReaction).toBe("👍");
+  ownReaction = undefined;
+  emojis = [];
+  await refresh();
+  expect(current.messages[0].reactions).toBeUndefined();
+  expect(current.messages[0].ownReaction).toBeUndefined();
 });

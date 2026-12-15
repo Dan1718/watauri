@@ -37,6 +37,7 @@ export type Message = {
   sent?: boolean;
   delivered?: boolean;
   pending?: boolean;
+  ownReaction?: string;
   reactions?: ReactionType[];
   mediaType?: string;
   attachmentName?: string;

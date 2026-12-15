@@ -1,3 +1,4 @@
+import { useChatPin } from "@/app/hooks/use-chat-pin";
 import { Chat, Message } from "@/app/context/chats-provider";
 import { Contact } from "@/app/context/contacts-provider";
 import { CurrentChatContactsGroup } from "@/app/context/current-chat-provider";
@@ -80,7 +81,7 @@ export default function ChatInfoPanel({ chatId, contact, group, messages, userId
   messages: Message[];
   userId: string;
 }) {
-  const { chats: { complete }, setChatArchived, setChatMuted } = useChats();
+  const { chats: { complete }, setChatArchived, setChatMuted, setChatPinned } = useChats();
   const chat = complete.find((chat) => chat.id === chatId);
   const muted = Boolean(chat?.muted);
   const [savingMute, setSavingMute] = useState(false);
@@ -96,7 +97,8 @@ export default function ChatInfoPanel({ chatId, contact, group, messages, userId
       setSavingMute(false);
     }
   };
-  const [pinned, setPinned] = useState(() => Boolean(chat?.pinned));
+  const pinned = Boolean(chat?.pinned);
+  const { togglePin, savingPin, pinError } = useChatPin(chatId, pinned, setChatPinned);
   const archived = Boolean(chat?.archived);
   const [showAll, setShowAll] = useState(false);
   const [mediaFilter, setMediaFilter] = useState<(typeof mediaFilters)[number][0]>("image");
@@ -179,10 +181,11 @@ export default function ChatInfoPanel({ chatId, contact, group, messages, userId
             <button aria-label={muted ? "Unmute chat" : "Mute chat"} aria-pressed={muted} className={`${actionClass(muted)} absolute`} disabled={!chat || savingMute} onClick={() => void toggleMute()} style={{ bottom: 0, left: 0 }} type="button">
               {muted ? <BellSlashIcon aria-hidden size={22} /> : <BellIcon aria-hidden size={22} />}
             </button>
-            <button aria-label={pinned ? "Unpin chat" : "Pin chat"} aria-pressed={pinned} className={`${actionClass(pinned)} absolute`} onClick={() => setPinned((value) => !value)} style={{ bottom: 0, right: 0 }} type="button">
+            <button aria-label={pinned ? "Unpin chat" : "Pin chat"} aria-pressed={pinned} className={`${actionClass(pinned)} absolute`} disabled={!chat || savingPin} onClick={togglePin} style={{ bottom: 0, right: 0 }} type="button">
               {pinned ? <PushPinSlashIcon aria-hidden size={22} /> : <PushPinIcon aria-hidden size={22} />}
             </button>
           </div>
+          {pinError && <p role="alert" className="text-sm text-red-300">{pinError}</p>}
           {muteError && <p role="alert" className="text-sm text-red-300">Could not update chat mute.</p>}
           <h3 className="max-w-full truncate text-xl font-semibold">{group?.name ?? contact?.displayName}</h3>
           {group ? <button className="green-action mt-1 rounded px-1 text-sm text-emerald-400 focus-visible:outline-2 focus-visible:outline-emerald-400" type="button">Add a description</button> : <p className="mt-1 text-sm text-white/50">{contact?.typing ? "typing..." : contact?.statusMessage || "Online"}</p>}

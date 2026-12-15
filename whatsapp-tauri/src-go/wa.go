@@ -34,6 +34,8 @@ var (
 type WAManager struct {
 	client            *whatsmeow.Client
 	historyWrites     historyWritePriority
+	chatPinWrites     sync.Mutex
+	restorePinsOnce   sync.Once
 	pinWrites         sync.Mutex
 	outgoing          outgoingQueue
 	status            string
@@ -106,6 +108,7 @@ func newWAManager(store *UserDataStore) (*WAManager, error) {
 	log.Printf("[wa] Device platform set to %s", device.Platform)
 
 	client := whatsmeow.NewClient(device, nil)
+	client.EmitAppStateEventsOnFullSync = true
 	client.InitialAutoReconnect = true
 	wa := &WAManager{client: client, status: "unauthenticated", store: store, avatarSlots: make(chan struct{}, 4)}
 	if device.ID != nil {
@@ -162,6 +165,12 @@ func newWAManager(store *UserDataStore) (*WAManager, error) {
 			offline.end("completed")
 			if syncTiming {
 				log.Printf("[wa] offline sync completed count=%d", v.Count)
+			}
+		case *events.Pin:
+			if v.Action != nil {
+				if err := wa.store.applyChatPin(v.JID, v.Action.GetPinned(), v.Timestamp.UnixMilli()); err != nil {
+					log.Printf("[wa] chat pin: %v", err)
+				}
 			}
 		case *events.Message:
 			var started time.Time
@@ -675,6 +684,7 @@ func (wa *WAManager) onConnected(ctx context.Context) {
 	go func() {
 		wa.SyncGroups(ctx)
 		wa.SyncContacts(ctx)
+		wa.restorePinsOnce.Do(func() { wa.restoreChatPins(ctx) })
 	}()
 }
 

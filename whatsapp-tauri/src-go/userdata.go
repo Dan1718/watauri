@@ -252,6 +252,7 @@ func (s *UserDataStore) migrate() error {
 		{"avatar_picture_id", "TEXT"},
 		{"avatar_status", "TEXT"},
 		{"avatar_updated_at", "TEXT"},
+		{"pin_changed_at", "INTEGER NOT NULL DEFAULT 0"},
 		{"is_pinned", "INTEGER NOT NULL DEFAULT 0"},
 		{"unread_reminder", "INTEGER NOT NULL DEFAULT 0"},
 		{"is_muted", "INTEGER NOT NULL DEFAULT 0"},
@@ -480,6 +481,12 @@ func (s *UserDataStore) UpsertChat(chat Chat) error {
 	if err != nil {
 		log.Printf("[store] UpsertChat(%s) error: %v (%v)", chat.ID, err, time.Since(start))
 		return err
+	}
+	if chat.IsPinned {
+		// History has no reliable mutation timestamp. Never overwrite a newer app-state action.
+		if _, err := tx.Exec("UPDATE chats SET is_pinned=1, pin_changed_at=? WHERE jid=? AND pin_changed_at=0", max(chat.PinChangedAt, 1), chat.ID); err != nil {
+			return err
+		}
 	}
 	if applyCount {
 		if err := seedHistory(tx, chat.ID); err != nil {
@@ -765,6 +772,9 @@ func upsertJIDMappingTx(tx *sql.Tx, lidJID, phoneJID string, start time.Time) er
 		return err
 	}
 	if changed > 0 && lidJID != "" && phoneJID != "" && lidJID != phoneJID {
+		if err := mergeChatPinAlias(tx, lidJID, phoneJID); err != nil {
+			return err
+		}
 		if err := mergeReactionAlias(tx, lidJID, phoneJID); err != nil {
 			return err
 		}
@@ -799,7 +809,7 @@ func (s *UserDataStore) queryChats(ctx context.Context, ids []string, participan
 	query := `SELECT
 		c.jid, c.name, c.avatar,
 		m.id, m.chat_jid, m.sender_jid, m.text, m.timestamp, m.status, m.media_type, m.is_from_me, m.mentioned_jids, ` + reactionColumns + `,
-		` + unreadCountSQL + `, c.is_group, c.is_archived, c.is_starred, c.is_community, c.is_muted, c.unread_reminder,
+		` + unreadCountSQL + `, c.is_group, c.is_archived, c.is_starred, c.is_community, c.is_pinned, c.pin_changed_at, c.is_muted, c.unread_reminder,
 		gm.chat_jid, gm.description, gm.owner_jid, gm.created_at,
 		gm.is_locked, gm.is_announce, gm.is_ephemeral, gm.disappearing_timer,
 		gm.is_join_approval_required, gm.parent_group_jid, gm.linked_parent_jid,
@@ -808,6 +818,8 @@ func (s *UserDataStore) queryChats(ctx context.Context, ids []string, participan
 		LEFT JOIN messages m ON m.id = c.last_message_id AND m.chat_jid = c.jid
 		LEFT JOIN group_metadata gm ON gm.chat_jid = c.jid
 		WHERE c.jid <> ?
+        -- Ignore unpins received before any chat data.
+        AND (c.pin_changed_at = 0 OR c.is_pinned OR c.updated_at IS NOT NULL OR gm.chat_jid IS NOT NULL)
 		`
 	args := []any{types.StatusBroadcastJID.String()}
 	if len(ids) > 0 {
@@ -816,7 +828,7 @@ func (s *UserDataStore) queryChats(ctx context.Context, ids []string, participan
 			args = append(args, id)
 		}
 	}
-	rows, err := tx.QueryContext(ctx, query+" ORDER BY c.last_message_timestamp_epoch DESC", args...)
+	rows, err := tx.QueryContext(ctx, query+" ORDER BY c.is_pinned DESC, CASE WHEN c.is_pinned THEN c.pin_changed_at END DESC, CASE WHEN c.is_pinned THEN c.jid END, c.last_message_timestamp_epoch DESC", args...)
 	if err != nil {
 		log.Printf("[store] GetChats query error: %v (%v)", err, time.Since(start))
 		return nil, err
@@ -841,7 +853,7 @@ func (s *UserDataStore) queryChats(ctx context.Context, ids []string, participan
 
 		if err := rows.Scan(&c.ID, &name, &avatar,
 			&lastMsgID, &lastMsgChatJID, &lastMsgSender, &lastMsgText, &lastMsgTS, &lastMsgStatus, &lastMsgMediaType, &lastMsgIsFromMe, &lastMsgMentionedJIDs, &lastOwn, &lastReactions,
-			&c.UnreadCount, &isGroup, &isArchived, &isStarred, &isCommunity, &isMuted, &c.UnreadReminder,
+			&c.UnreadCount, &isGroup, &isArchived, &isStarred, &isCommunity, &c.IsPinned, &c.PinChangedAt, &isMuted, &c.UnreadReminder,
 			&metadataChatJID, &metadataDescription, &metadataOwnerJID, &metadataCreatedAt,
 			&metadataIsLocked, &metadataIsAnnouncement, &metadataIsEphemeral, &metadataDisappearingTimer,
 			&metadataNeedsJoinApproval, &metadataParentJID, &metadataLinkedParentJID,
@@ -886,7 +898,7 @@ func (s *UserDataStore) queryChats(ctx context.Context, ids []string, participan
 		c.IsStarred = intToBool(isStarred)
 		c.IsCommunity = intToBool(isCommunity)
 		c.CanSend = true
-		c.IsPinned = false
+
 		c.IsMuted = intToBool(isMuted)
 		c.IsFavorite = c.IsStarred
 		if metadataChatJID.Valid {

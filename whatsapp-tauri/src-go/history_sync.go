@@ -218,6 +218,8 @@ func (wa *WAManager) processHistoryChunk(data *waHistorySync.HistorySync, syncTi
 			UnreadCount:    int(conv.GetUnreadCount()),
 			UnreadCountSet: conv.UnreadCount != nil,
 			IsGroup:        chatJID.Server == "g.us",
+			IsPinned:       conv.GetPinned() != 0,
+			PinChangedAt:   int64(conv.GetPinned()),
 			IsArchived:     conv.GetArchived(),
 			IsArchivedSet:  conv.Archived != nil,
 		}

@@ -113,6 +113,9 @@ func traceRoute(path string) string {
 		if strings.HasSuffix(suffix, "/read") {
 			return "/api/chats/:id/read"
 		}
+		if strings.HasSuffix(suffix, "/pin") {
+			return "/api/chats/:id/pin"
+		}
 		if strings.HasSuffix(suffix, "/mute") {
 			return "/api/chats/:id/mute"
 		}
@@ -206,6 +209,13 @@ func handleMessages(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			handleUnreadReminder(w, r, chatID)
+			return
+		case "pin":
+			if r.Method != http.MethodPost {
+				methodNotAllowed(w, r.Method, http.MethodPost)
+				return
+			}
+			handleChatPin(w, r, chatID)
 			return
 		case "mute":
 			if r.Method != http.MethodPost {

@@ -93,6 +93,7 @@ export type BackendChat = {
   isArchived: boolean;
   canSend: boolean;
   isPinned: boolean;
+  pinChangedAt?: number;
   isMuted: boolean;
   unreadReminder?: boolean;
   isStarred?: boolean;
@@ -117,6 +118,16 @@ export function listBackendChats(ids: string[] = [], signal?: AbortSignal) {
 
 export const loadGroupChat = (id: string, signal: AbortSignal) =>
   request<BackendChat[]>(`/api/chats?id=${encodeURIComponent(id)}`, { signal });
+
+export async function setBackendChatPinned(chatId: string, pinned: boolean) {
+  const response = await fetch(`${API_BASE}/api/chats/${encodeURIComponent(chatId)}/pin`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ pinned }),
+  });
+  if (response.status === 409) throw new Error("Unpin a chat first. You can pin up to three chats.");
+  if (!response.ok) throw new Error("Could not sync chat pin. Check your WhatsApp connection.");
+}
 
 export const setBackendChatMuted = (chatId: string, muted: boolean) =>
   request<void>(`/api/chats/${encodeURIComponent(chatId)}/mute`, {

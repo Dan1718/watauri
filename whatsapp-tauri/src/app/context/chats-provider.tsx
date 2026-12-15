@@ -7,7 +7,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { BackendChat, BackendMessage, BackendUser, listBackendChats, loadGroupChat, setBackendChatMuted } from "../backend";
+import { BackendChat, BackendMessage, BackendUser, listBackendChats, loadGroupChat, setBackendChatPinned, setBackendChatMuted } from "../backend";
 import { getDisplayNameFromJid, normalizeJid } from "../utils";
 import { useChatPollingActive } from "../hooks/use-chat-polling-active";
 import { useRealtime } from "./realtime-provider";
@@ -56,6 +56,7 @@ export type Chat = {
   favorite: boolean;
   archived: boolean;
   pinned: boolean;
+  pinChangedAt?: number;
   muted: boolean;
   unreadReminder?: boolean;
   canSend: boolean;
@@ -77,6 +78,7 @@ export const ChatsContext = createContext<
       search: string;
       updateSearch: (query: string) => void;
       setChatUnreadCount: (chatId: string, unreadCount: number) => void;
+      setChatPinned: (chatId: string, pinned: boolean) => Promise<void>;
       setChatMuted: (chatId: string, muted: boolean) => Promise<void>;
       setChatArchived: (chatId: string, archived: boolean) => void;
       setOpenGroup: (id: string | null) => void;
@@ -136,7 +138,7 @@ function sameChat(a: Chat, b: Chat) {
     a.groupAvatar === b.groupAvatar && a.unreadCount === b.unreadCount &&
     a.read === b.read && a.group === b.group &&
     a.favorite === b.favorite && a.archived === b.archived &&
-    a.pinned === b.pinned && a.muted === b.muted && a.unreadReminder === b.unreadReminder && a.canSend === b.canSend &&
+    a.pinned === b.pinned && a.pinChangedAt === b.pinChangedAt && a.muted === b.muted && a.unreadReminder === b.unreadReminder && a.canSend === b.canSend &&
     a.messages.length === b.messages.length &&
     a.messages.every((message, index) => sameMessage(message, b.messages[index]));
 }
@@ -166,7 +168,11 @@ export function mergeChatUpdates(previous: Chat[], updates: Chat[], ids: string[
     const timestamp = chat.messages[0]?.timestamp;
     return typeof timestamp === "number" ? timestamp : Date.parse(timestamp ?? "") || 0;
   };
-  return mergeChats(previous, next.sort((a, b) => time(b) - time(a)));
+  return mergeChats(previous, next.sort((a, b) => {
+    if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+    if (!a.pinned) return time(b) - time(a);
+    return (b.pinChangedAt ?? 0) - (a.pinChangedAt ?? 0) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  }));
 }
 
 function toChat(chat: BackendChat): Chat {
@@ -188,6 +194,7 @@ function toChat(chat: BackendChat): Chat {
     favorite: Boolean(chat.isStarred),
     archived: chat.isArchived,
     pinned: chat.isPinned,
+    pinChangedAt: chat.pinChangedAt,
     muted: chat.isMuted,
     unreadReminder: chat.unreadReminder,
     canSend: chat.canSend,
@@ -312,6 +319,11 @@ export default function ChatsProvider({ children }: PropsWithChildren) {
     return drainUpdates();
   }, [drainUpdates]);
 
+  const setChatPinned = useCallback(async (chatId: string, pinned: boolean) => {
+    await setBackendChatPinned(chatId, pinned);
+    await fetchChats(chatId);
+  }, [fetchChats]);
+
   const setChatMuted = useCallback(async (chatId: string, muted: boolean) => {
     await setBackendChatMuted(chatId, muted);
     await fetchChats(chatId);
@@ -340,8 +352,8 @@ export default function ChatsProvider({ children }: PropsWithChildren) {
   }), [filter, complete]);
   const chats = useMemo(() => ({ ...chatState, complete, filtered }), [chatState, complete, filtered]);
   const value = useMemo(
-    () => ({ chats, setOpenGroup, filter, search, updateFilter, updateSearch, setChatArchived, setChatMuted, setChatUnreadCount }),
-    [chats, filter, search, updateFilter, updateSearch, setChatArchived, setChatMuted, setChatUnreadCount]
+    () => ({ chats, setOpenGroup, filter, search, updateFilter, updateSearch, setChatArchived, setChatPinned, setChatMuted, setChatUnreadCount }),
+    [chats, filter, search, updateFilter, updateSearch, setChatArchived, setChatPinned, setChatMuted, setChatUnreadCount]
   );
 
   return (

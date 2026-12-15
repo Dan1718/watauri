@@ -1,5 +1,6 @@
 import { findDirectChat } from "@/app/utils/contact-lookup";
 import { serializeMentions, type Mention } from "./composer-mentions";
+import { canForward } from "./forwarding";
 import { MessageActions, QuotePreview, useActions } from "./message-actions";
 import { isTauri } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -101,23 +102,32 @@ const MessageRow = memo(function MessageRow({
   blueTickEnabled,
 }: MessageRowProps) {
   const actions = useActions();
+  const selected = actions?.selection?.includes(message.id);
+  const selectable = actions?.selection && canForward(message);
+
 
   return (
     <div
       data-message-row={message.id}
+      onClick={selectable ? event => {
+        if (!(event.target instanceof HTMLInputElement)) actions?.toggle(message.id);
+      } : undefined}
       onDoubleClick={event => {
-        if (event.target !== event.currentTarget || !actions?.canSend) return;
+        if (actions?.selection || event.target !== event.currentTarget || !actions?.canSend) return;
         const content = event.currentTarget.firstElementChild?.getBoundingClientRect();
         if (!content) return;
         if (message.isSentFromUser ? event.clientX < content.left : event.clientX > content.right) {
           actions.reply(message);
         }
       }}
-      className={`group/message flex w-full flex-col ${
+      className={`group/message relative flex w-full flex-col ${selected ? "bg-accent/15" : ""} ${selectable ? "cursor-pointer pl-12" : "pl-4"} ${
         message.isSentFromUser ? "items-end" : "items-start"
-      } px-4 ${message.reactions?.length ? "pb-1" : isLast ? "pb-0" : compact ? "pb-0.5" : "pb-3"}`}
+      } pr-4 ${message.reactions?.length ? "pb-1" : isLast ? "pb-0" : compact ? "pb-0.5" : "pb-3"}`}
     >
-      <div
+      {selectable && <input type="checkbox" aria-label={`Select message ${message.message || message.mediaType}`}
+        checked={selected} onChange={() => actions?.toggle(message.id)}
+        className="absolute left-4 top-2 size-4 accent-accent" />}
+      <div inert={Boolean(actions?.selection)}
         className={`relative flex min-w-0 items-center gap-2 ${
           isGroup ? "max-w-[min(100%,calc(60%+5rem))]" : "max-w-[min(92%,calc(70%+3rem))]"
         } ${message.isSentFromUser ? "justify-end" : "justify-start"}`}
@@ -448,6 +458,11 @@ export const MessageList = memo(function MessageList({
     </div>
   );
 });
+
+function ComposerSlot({ children }: { children: React.ReactNode }) {
+  const actions = useActions();
+  return <div className={actions?.selection ? "hidden" : "contents"}>{children}</div>;
+}
 
 function Composer({
   chatId,
@@ -908,6 +923,7 @@ export default function CurrentChat() {
               unreadAnchorMessageId={unreadAnchorMessageId}
               scrollToBottomRequest={scrollToBottomRequest}
             />
+            <ComposerSlot>
             {cannotSend ? (
               <div className="z-30 w-full px-4 pb-2 pt-2">
                 <p className="rounded-full bg-raised px-4 py-3 text-center text-sm text-white/55" role="status">You don&apos;t have permission to send a message</p>
@@ -921,6 +937,7 @@ export default function CurrentChat() {
                 onSent={() => setScrollToBottomRequest((request) => request + 1)}
               />
             )}
+            </ComposerSlot>
           </MessageActions>
         </div>
         {infoOpen ? (

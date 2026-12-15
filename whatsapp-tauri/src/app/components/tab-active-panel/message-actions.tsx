@@ -1,5 +1,6 @@
 import { EmojiPicker } from "./composer-input";
-import { PlusIcon, SmileyIcon, ArrowBendUpLeftIcon, ArrowRightIcon, CopyIcon, CaretDownIcon } from "@phosphor-icons/react";
+import { ForwardDialog, canForward, toggleID } from "./forwarding";
+import { ArrowBendUpRightIcon, CheckSquareIcon, PlusIcon, SmileyIcon, ArrowBendUpLeftIcon, ArrowRightIcon, CopyIcon, CaretDownIcon } from "@phosphor-icons/react";
 import PinIcon from "./pin-icon";
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { sendReaction, changePin, getPins, type Pin, type Quote } from "../../backend";
@@ -28,6 +29,9 @@ export function getContactColor(contactId: string) {
 }
 
 type Actions = {
+  selection?: string[];
+  toggle: (id: string) => void;
+  forward: (ids: string[]) => void;
   react: (message: Message, emoji: string) => void;
   pickReaction: (message: Message) => void;
   reply: (message: Message) => void;
@@ -95,6 +99,20 @@ export function MessageActions({ chat, canSend, children }: { chat: string; canS
     }
   }
 
+  const [selection, setSelection] = useState<string[]>();
+  const [forwarding, forward] = useState<string[]>();
+  const toggle = (id: string) => setSelection(ids => toggleID(ids ?? [], id));
+  useEffect(() => {
+    if (!selection || forwarding) return;
+    function cancel(event: KeyboardEvent) {
+      if (event.key !== "Escape" || document.querySelector('dialog[open], [role="menu"]:popover-open')) return;
+      event.preventDefault();
+      setSelection(undefined);
+    }
+    document.addEventListener("keydown", cancel, true);
+    return () => document.removeEventListener("keydown", cancel, true);
+  }, [selection, forwarding]);
+
   const [quote, setQuote] = useState<Quote>();
   const [target, setTarget] = useState<{id: string}>();
   const [pins, setPins] = useState<Pin[]>([]);
@@ -133,7 +151,7 @@ export function MessageActions({ chat, canSend, children }: { chat: string; canS
     return () => clearTimeout(timer);
   }, [pins]);
   useEffect(() => {
-    if (!quote) return;
+    if (!quote || selection || forwarding) return;
     document.querySelector<HTMLElement>("[data-composer]")?.focus();
     const cancel = (event: KeyboardEvent) => {
       if (event.key === "Escape" && !event.defaultPrevented && !document.querySelector('[data-composer][aria-expanded="true"]') && !document.querySelector('dialog[open], [role="menu"]:popover-open')) {
@@ -143,7 +161,7 @@ export function MessageActions({ chat, canSend, children }: { chat: string; canS
     };
     document.addEventListener("keydown", cancel, true);
     return () => document.removeEventListener("keydown", cancel, true);
-  }, [quote]);
+  }, [quote, selection, forwarding]);
   function reply(m: Message) {
     if (!canSend || m.pending || m.sent === false) return;
     setQuote({ id: m.id, senderId: m.contactId, text: m.message, mediaType: m.mediaType, isFromMe: m.isSentFromUser });
@@ -167,7 +185,7 @@ export function MessageActions({ chat, canSend, children }: { chat: string; canS
   }
   const current = pins.length ? pins[index % pins.length] : undefined;
   return (
-    <ActionContext.Provider value={{ react, pickReaction, reply, quote, clear: () => setQuote(undefined), jump, target, pin, pins, canSend, notify }}>
+    <ActionContext.Provider value={{ selection, toggle, forward, react, pickReaction, reply, quote, clear: () => setQuote(undefined), jump, target, pin, pins, canSend, notify }}>
       {current && <div className="z-20 flex h-10 w-full shrink-0 items-center gap-3 bg-rail px-4 text-[13px] text-white shadow-sm">
         <button type="button" aria-label={`Pinned message ${index % pins.length + 1} of ${pins.length}. Go to message`}
           className="flex h-full min-w-0 flex-1 items-center gap-3 text-left" onClick={() => {
@@ -201,6 +219,16 @@ export function MessageActions({ chat, canSend, children }: { chat: string; canS
           }} />}
       </dialog>
       {children}
+      {selection && <div className="z-30 flex w-full items-center gap-4 bg-rail px-5 py-4 text-white">
+        <button onClick={() => setSelection(undefined)}>Cancel</button>
+        <span aria-live="polite">{selection.length} selected</span>
+        <button className="ml-auto flex items-center gap-2 text-accent disabled:opacity-40"
+          disabled={!selection.length} onClick={() => forward(selection)}>
+          Forward <ArrowBendUpRightIcon size={20} />
+        </button>
+      </div>}
+      {forwarding && <ForwardDialog chat={chat} ids={forwarding} close={() => forward(undefined)}
+        done={notice => { forward(undefined); setSelection(undefined); notify(notice); }} />}
     </ActionContext.Provider>
   );
 }
@@ -255,7 +283,7 @@ export function MessageMenu({ message }: { message: Message }) {
   const actions = useActions();
   const menu = useRef<HTMLDivElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
-  if (!actions || (!actions.canSend && !message.message) || message.pending || message.sent === false) return null;
+  if (!actions || actions.selection || (!actions.canSend && !message.message && !canForward(message)) || message.pending || message.sent === false) return null;
   const pinned = actions.pins.some(p => p.id === message.id);
   return (
     <div className="absolute right-0 top-0 z-10">
@@ -270,6 +298,10 @@ export function MessageMenu({ message }: { message: Message }) {
           {message.message && <button role="menuitem" onClick={async () => {
             try { await navigator.clipboard.writeText(message.message); } catch { actions.notify("Could not copy message"); }
           }}><CopyIcon size={16} />Copy</button>}
+          {canForward(message) && <>
+            <button role="menuitem" onClick={() => actions.forward([message.id])}><ArrowBendUpRightIcon size={16} />Forward</button>
+            <button role="menuitem" onClick={() => actions.toggle(message.id)}><CheckSquareIcon size={16} />Select messages</button>
+          </>}
           {actions.canSend && <button role="menuitem" onClick={() => actions.pickReaction(message)}><SmileyIcon size={16} />React</button>}
           {actions.canSend && <button role="menuitem" onClick={() => {
             if (pinned) actions.pin(message.id, 0);

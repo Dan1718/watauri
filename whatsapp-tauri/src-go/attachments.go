@@ -210,7 +210,12 @@ type downloadableAttachment interface {
 }
 
 func getAttachment(wire *waE2E.Message) (kind, caption, name string, media downloadableAttachment) {
+	if inner := wire.GetDocumentWithCaptionMessage().GetMessage(); inner != nil {
+		wire = inner
+	}
 	switch {
+	case wire.GetStickerMessage() != nil:
+		return "sticker", "", "", wire.GetStickerMessage()
 	case wire.GetImageMessage() != nil:
 		image := wire.GetImageMessage()
 		return "image", image.GetCaption(), "", image
@@ -229,7 +234,7 @@ func getAttachment(wire *waE2E.Message) (kind, caption, name string, media downl
 
 func attachmentFromMessage(wire *waE2E.Message, downloadable bool) (kind, caption, name string, payload []byte) {
 	kind, caption, name, media := getAttachment(wire)
-	if wire.GetImageMessage().GetViewOnce() || wire.GetVideoMessage().GetViewOnce() {
+	if wire.GetAudioMessage().GetViewOnce() || wire.GetImageMessage().GetViewOnce() || wire.GetVideoMessage().GetViewOnce() {
 		return kind, "", "", nil
 	}
 	if !downloadable || media == nil || media.GetDirectPath() == "" {
@@ -252,7 +257,7 @@ func attachmentFromMessage(wire *waE2E.Message, downloadable bool) (kind, captio
 			if (kind != "image" && kind != "video") || len(fields.Get(field).Bytes()) > 128<<10 {
 				fields.Clear(field)
 			}
-		case "directPath", "mediaKey", "fileSHA256", "fileEncSHA256", "fileLength", "mimetype":
+		case "PTT", "seconds", "width", "height", "isAnimated", "gifPlayback", "directPath", "mediaKey", "fileSHA256", "fileEncSHA256", "fileLength", "mimetype":
 		default:
 			fields.Clear(field)
 		}
@@ -261,6 +266,8 @@ func attachmentFromMessage(wire *waE2E.Message, downloadable bool) (kind, captio
 	fields.SetUnknown(nil)
 	var reference waE2E.Message
 	switch value := clean.(type) {
+	case *waE2E.StickerMessage:
+		reference.StickerMessage = value
 	case *waE2E.ImageMessage:
 		reference.ImageMessage = value
 	case *waE2E.VideoMessage:

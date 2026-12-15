@@ -223,3 +223,15 @@ export async function fetchAttachment(chatId: string, messageId: string, metadat
   }
   return response;
 }
+
+export type ForwardResult = { recipient: string; failed: string[] };
+
+export async function forwardMessages(chat: string, messageIds: string[], recipients: string[]) {
+  const response = await fetch(`${API_BASE}/api/chats/${encodeURIComponent(chat)}/forward`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ messageIds, recipients }),
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error ?? "Could not forward messages");
+  return result as ForwardResult[];
+}

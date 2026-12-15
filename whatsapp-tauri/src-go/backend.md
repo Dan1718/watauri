@@ -315,6 +315,26 @@ GET returns up to three active pins in descending change order. Each includes th
 
 POST accepts `{"id":"msg-789","seconds":604800}`. Durations are 86400, 604800 or 2592000 seconds. Use 0 to unpin. Changes apply to everyone. The backend checks membership and admin restrictions in groups, sends a native pin event and saves the change after acknowledgement. A fourth pin returns HTTP 409. A live pin change publishes a chat invalidation and does not create an unread message.
 
+### `POST /api/chats/:id/forward`
+
+Use the source chat ID in the path. Send one or more distinct message IDs and 1–20 distinct recipient JIDs for direct chats, contacts or groups. The request body is limited to 64 KiB.
+
+```json
+{"messageIds":["msg-1","msg-2"],"recipients":["123@s.whatsapp.net","456@g.us"]}
+```
+
+The backend loads the complete selection from the source chat before sending. Each recipient receives separate messages in ascending chat order (timestamp, then ID). Text, images, video, audio, documents and stickers are supported. Media reuses the stored WhatsApp download reference, caption and filename. Expired media may no longer be downloadable. View-once media, disappearing media and earlier records without a reference cannot be forwarded. Sticker references are available for newly ingested messages.
+
+The outgoing message carries WhatsApp forwarding metadata. Quotes, source identity and mention notifications are omitted. Each acknowledged send uses the usual outgoing persistence and realtime update path.
+
+HTTP 200 reports each recipient’s failed source IDs. An empty list means WhatsApp accepted all sends for that recipient. A failure does not stop subsequent sends. Retrying the full request can duplicate successful sends.
+
+```json
+[{"recipient":"123@s.whatsapp.net","failed":[]},{"recipient":"456@g.us","failed":["msg-2"]}]
+```
+
+HTTP 400 indicates invalid input or an unavailable source message. HTTP 503 indicates an unavailable account. HTTP 500 indicates a storage error.
+
 ### `POST /api/chats/:id/send`
 
 Sends and persists a text message or a single attachment to a chat.
@@ -727,12 +747,11 @@ Perform an action on multiple messages at once.
 ```json
 {
   "messageIds": ["msg-1", "msg-2", "msg-3"],
-  "action": "forward" | "delete" | "star" | "export"
+  "action": "delete" | "star" | "export"
 }
 ```
 
 **Response** varies by action:
-- `forward`: `201` with `{ "chatId": "chat-5", "messageIds": [...] }`
 - `delete`: `204`
 - `star`: `204`
 - `export`: `201` with `{ "downloadUrl": "/api/export/..." }`
@@ -745,7 +764,7 @@ Perform an action on multiple messages at once.
 
 ### Current registered routes
 
-Registered routes are `GET /health`, `GET /api/chats`, `GET /api/chats/:id`, `POST /api/chats/:id/send`, `POST /api/chats/:id/read`, `POST /api/read-receipts`, `POST /api/chats/:id/reminder`, `GET /api/contacts`, `GET /api/profile`, `GET /api/auth/status`, `POST /api/auth/start`, `POST /api/auth/logout`, and `POST /api/auth/reset`. Other endpoint descriptions above are proposed contracts, not live routes.
+Registered routes are `GET /health`, `GET /api/chats`, `GET /api/chats/:id`, `POST /api/chats/:id/send`, `POST /api/chats/:id/forward`, `POST /api/chats/:id/read`, `POST /api/read-receipts`, `POST /api/chats/:id/reminder`, `GET /api/contacts`, `GET /api/profile`, `GET /api/auth/status`, `POST /api/auth/start`, `POST /api/auth/logout`, and `POST /api/auth/reset`. Other endpoint descriptions above are proposed contracts, not live routes.
 
 ### Error Responses
 

@@ -190,6 +190,9 @@ func handleMessages(w http.ResponseWriter, r *http.Request) {
 	chatID := parts[0]
 	if len(parts) == 2 {
 		switch parts[1] {
+		case "forward":
+			handleForward(w, r, chatID)
+			return
 		case "reactions":
 			handleReaction(w, r, chatID)
 			return

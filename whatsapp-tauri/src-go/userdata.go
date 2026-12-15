@@ -135,6 +135,7 @@ func (s *UserDataStore) migrate() error {
 	defer tx.Rollback()
 
 	queries := []string{
+		`CREATE TABLE IF NOT EXISTS message_pins(chat_jid TEXT, message_id TEXT, changed INTEGER NOT NULL, expires INTEGER NOT NULL, PRIMARY KEY(chat_jid,message_id))`,
 		`CREATE TABLE IF NOT EXISTS chats (
 			jid TEXT PRIMARY KEY,
 			name TEXT,
@@ -298,6 +299,9 @@ func (s *UserDataStore) migrate() error {
 		return err
 	}
 	if err := addColumnIfMissing(tx, "messages", "mentioned_jids", "TEXT NOT NULL DEFAULT '[]'"); err != nil {
+		return err
+	}
+	if err := addColumnIfMissing(tx, "messages", "quote", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
 	if err := backfillEpochs(tx); err != nil {
@@ -1156,8 +1160,8 @@ func (s *UserDataStore) insertMessageLocked(ctx context.Context, msg Message, in
 		return false, err
 	}
 	result, err := tx.ExecContext(ctx,
-		`INSERT OR IGNORE INTO messages (id, chat_jid, sender_jid, text, timestamp, timestamp_epoch, status, media_type, is_from_me, mentioned_jids, attachment_name, media_payload, revision, unread) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
-		msg.ID, msg.ChatJID, msg.SenderID, msg.Text, msg.Timestamp, epoch, msg.Status, msg.MediaType, boolToInt(msg.IsFromMe), string(mentionedJIDs), msg.AttachmentName, msg.MediaPayload, boolToInt(incrementUnread && !msg.IsFromMe && msg.Status != "read"),
+		`INSERT OR IGNORE INTO messages (id, chat_jid, sender_jid, text, timestamp, timestamp_epoch, status, media_type, is_from_me, mentioned_jids, attachment_name, media_payload, quote, revision, unread) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+		msg.ID, msg.ChatJID, msg.SenderID, msg.Text, msg.Timestamp, epoch, msg.Status, msg.MediaType, boolToInt(msg.IsFromMe), string(mentionedJIDs), msg.AttachmentName, msg.MediaPayload, msg.Quote.encode(), boolToInt(incrementUnread && !msg.IsFromMe && msg.Status != "read"),
 	)
 	if err != nil {
 		tx.Rollback()
@@ -1328,13 +1332,14 @@ func (s *UserDataStore) InsertHistoryMessagesContext(ctx context.Context, messag
 		return 0, err
 	}
 	firstRevision := lastRevision - int64(len(prepared)) + 1
-	insertStmt, err := tx.PrepareContext(ctx, `INSERT OR IGNORE INTO messages (id, chat_jid, sender_jid, text, timestamp, timestamp_epoch, status, media_type, is_from_me, mentioned_jids, attachment_name, media_payload, revision, unread) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`)
+	insertStmt, err := tx.PrepareContext(ctx, `INSERT OR IGNORE INTO messages (id, chat_jid, sender_jid, text, timestamp, timestamp_epoch, status, media_type, is_from_me, mentioned_jids, attachment_name, media_payload, quote, revision, unread) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`)
 	if err != nil {
 		return 0, err
 	}
 	defer insertStmt.Close()
 	inserted := 0
 	var latest *preparedMessage
+	var backfills []int
 	for i := range prepared {
 		item := &prepared[i]
 		message := item.message
@@ -1345,7 +1350,7 @@ func (s *UserDataStore) InsertHistoryMessagesContext(ctx context.Context, messag
 			message.Status = "read"
 		}
 		result, err := insertStmt.ExecContext(ctx, message.ID, chatJID, message.SenderID, message.Text, message.Timestamp, item.epoch,
-			message.Status, message.MediaType, boolToInt(message.IsFromMe), item.mentions, message.AttachmentName, message.MediaPayload, firstRevision+int64(i))
+			message.Status, message.MediaType, boolToInt(message.IsFromMe), item.mentions, message.AttachmentName, message.MediaPayload, message.Quote.encode(), firstRevision+int64(i))
 		if err != nil {
 			log.Printf("[store] InsertHistoryMessages(%s) insert error: %v (%v)", message.ID, err, time.Since(start))
 			return 0, err
@@ -1355,6 +1360,9 @@ func (s *UserDataStore) InsertHistoryMessagesContext(ctx context.Context, messag
 			return 0, err
 		}
 		if rows == 0 {
+			if message.Quote != nil {
+				backfills = append(backfills, i)
+			}
 			continue
 		}
 		inserted++
@@ -1385,6 +1393,13 @@ func (s *UserDataStore) InsertHistoryMessagesContext(ctx context.Context, messag
 				FROM chats WHERE jid = ?
 			)
 		)`, chatJID, firstRevision, chatJID, chatJID); err != nil {
+			return 0, err
+		}
+	}
+	// Backfill older rows after unread assignment, which uses the new revision range.
+	for _, i := range backfills {
+		message := prepared[i].message
+		if _, err := tx.ExecContext(ctx, `UPDATE messages SET quote=?,revision=? WHERE chat_jid=? AND id=? AND quote=''`, message.Quote.encode(), firstRevision+int64(i), chatJID, message.ID); err != nil {
 			return 0, err
 		}
 	}
@@ -1560,7 +1575,7 @@ func (s *UserDataStore) GetMessagesContext(ctx context.Context, chatJID string, 
 	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(revision), 0) FROM messages WHERE chat_jid = ?`, chatJID).Scan(&latestRevision); err != nil {
 		return nil, false, 0, err
 	}
-	query := `SELECT id, sender_jid, text, timestamp, status, media_type, is_from_me, mentioned_jids, revision, unread, attachment_name FROM messages WHERE chat_jid = ?`
+	query := `SELECT id, sender_jid, text, timestamp, status, media_type, is_from_me, mentioned_jids, quote, revision, unread, attachment_name FROM messages WHERE chat_jid = ?`
 	args := []any{chatJID}
 	orderBy := ` ORDER BY timestamp_epoch DESC, id DESC`
 	reverse := true
@@ -1594,10 +1609,11 @@ func (s *UserDataStore) GetMessagesContext(ctx context.Context, chatJID string, 
 	var messages []Message
 	for rows.Next() {
 		var m Message
+		var quote string
 		var mediaType, mentionedJIDs sql.NullString
 		var isFromMe int
 
-		if err := rows.Scan(&m.ID, &m.SenderID, &m.Text, &m.Timestamp, &m.Status, &mediaType, &isFromMe, &mentionedJIDs, &m.Revision, &m.Unread, &m.AttachmentName); err != nil {
+		if err := rows.Scan(&m.ID, &m.SenderID, &m.Text, &m.Timestamp, &m.Status, &mediaType, &isFromMe, &mentionedJIDs, &quote, &m.Revision, &m.Unread, &m.AttachmentName); err != nil {
 			log.Printf("[store] GetMessages(%s) row scan error: %v (%v)", chatJID, err, time.Since(start))
 			return nil, false, 0, err
 		}
@@ -1605,6 +1621,7 @@ func (s *UserDataStore) GetMessagesContext(ctx context.Context, chatJID string, 
 			m.MediaType = mediaType.String
 		}
 		m.IsFromMe = intToBool(isFromMe)
+		m.Quote = decodeQuote(quote)
 		m.MentionedJIDs = decodeMentionedJIDs(mentionedJIDs.String)
 		m.ChatJID = chatJID
 		messages = append(messages, m)
@@ -1978,6 +1995,24 @@ func (s *UserDataStore) GetMessagesAnchoredAtOldestUnreadContext(ctx context.Con
 
 	defer s.mu.RUnlock()
 
+	return s.anchorWindow(ctx, chatJID, limit, anchorID, anchorEpoch)
+}
+
+func (s *UserDataStore) messageWindow(ctx context.Context, chat string, limit int, anchor string) ([]Message, bool, bool, int64, string, error) {
+	if anchor == "oldestUnread" {
+		return s.GetMessagesAnchoredAtOldestUnreadContext(ctx, chat, limit)
+	}
+	id := strings.TrimPrefix(anchor, "message:")
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var epoch int64
+	if err := s.db.QueryRowContext(ctx, "SELECT timestamp_epoch FROM messages WHERE chat_jid=? AND id=?", chat, id).Scan(&epoch); err != nil {
+		return nil, false, false, 0, "", err
+	}
+	return s.anchorWindow(ctx, chat, limit, id, epoch)
+}
+
+func (s *UserDataStore) anchorWindow(ctx context.Context, chatJID string, limit int, anchorID string, anchorEpoch int64) ([]Message, bool, bool, int64, string, error) {
 	var latestRevision int64
 	if err := s.db.QueryRowContext(ctx, `
 		SELECT COALESCE(MAX(revision), 0) FROM messages where chat_jid = ? `, chatJID).Scan(&latestRevision); err != nil {
@@ -2006,7 +2041,7 @@ func (s *UserDataStore) getMessagesBeforeAnchorContext(ctx context.Context, chat
 		return []Message{}, false, nil
 	}
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, sender_jid, text, timestamp, status, media_type, is_from_me, mentioned_jids, revision, unread, attachment_name
+		SELECT id, sender_jid, text, timestamp, status, media_type, is_from_me, mentioned_jids, quote, revision, unread, attachment_name
 		FROM messages
 		WHERE chat_jid = ?
 		  AND (timestamp_epoch < ? OR (timestamp_epoch = ? AND id < ?))
@@ -2035,7 +2070,7 @@ func (s *UserDataStore) getMessagesFromAnchorContext(ctx context.Context, chatJI
 	}
 
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, sender_jid, text, timestamp, status, media_type, is_from_me, mentioned_jids, revision, unread, attachment_name
+		SELECT id, sender_jid, text, timestamp, status, media_type, is_from_me, mentioned_jids, quote, revision, unread, attachment_name
 		FROM messages
 		WHERE chat_jid = ?
 		  AND (timestamp_epoch > ? OR (timestamp_epoch = ? AND id >= ?))
@@ -2063,6 +2098,7 @@ func scanMessageRows(rows *sql.Rows, chatJID string) ([]Message, error) {
 	var messages []Message
 	for rows.Next() {
 		var message Message
+		var quote string
 		var mediaType, mentionedJIDs sql.NullString
 		var isFromMe int
 		if err := rows.Scan(
@@ -2073,7 +2109,7 @@ func scanMessageRows(rows *sql.Rows, chatJID string) ([]Message, error) {
 			&message.Status,
 			&mediaType,
 			&isFromMe,
-			&mentionedJIDs,
+			&mentionedJIDs, &quote,
 			&message.Revision,
 			&message.Unread,
 			&message.AttachmentName,
@@ -2082,6 +2118,7 @@ func scanMessageRows(rows *sql.Rows, chatJID string) ([]Message, error) {
 		}
 		message.ChatJID = chatJID
 		message.IsFromMe = intToBool(isFromMe)
+		message.Quote = decodeQuote(quote)
 		message.MentionedJIDs = decodeMentionedJIDs(mentionedJIDs.String)
 		if mediaType.Valid {
 			message.MediaType = mediaType.String

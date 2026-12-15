@@ -281,19 +281,27 @@ Unknown chat IDs currently return an empty message page (`200`), not `404`.
 - `limit` — bounded page size.
 - `before` — cursor for older messages.
 - `after` — revision cursor for polling deltas, or a time cursor for newer messages.
+- `anchor=message:<id>` centers a page on a stored message in this chat. A missing target returns HTTP 404. Use the older and newer cursors to continue in either direction.
 - `anchor=oldestUnread` — returns a window around the oldest stored unread inbound message and includes its ID in `anchorMessageId`. Follow `newerCursor` while `hasNewer` is true to reach the latest message. `latestCursor` tracks revision deltas independently.
 
 **Behavior**:
 - Returns `[]` in `messages` for unknown or empty chats.
 - Message responses include `chatJid`, `senderId`, `text`, `timestamp`, `status`, and `isFromMe`; `mediaType` is omitted when empty because it uses `omitempty`.
+- Replies include a `quote` snapshot with `id`, `senderId`, `text`, optional `mediaType` and optional `isFromMe`. Live and history ingestion retain the snapshot independently of the original row. Reimporting history can fill missing snapshots on older rows.
 - Message responses include `mentionedJids`, an ordered array of the JIDs listed in the message payload's `ContextInfo`. Messages without mention metadata return an empty array. Live messages and parsed history-sync messages use the same extraction and persistence path.
-- Parsed history messages are inserted per conversation in one SQLite transaction. Duplicate IDs remain ignored, each inserted message receives a distinct revision, FTS triggers still index each inserted message, and the conversation's last-message summary is updated once for the newest imported message.
+- Parsed history messages are inserted per conversation in one SQLite transaction. Duplicate IDs preserve existing message content, each inserted message receives a distinct revision, FTS triggers still index each inserted message, and the conversation's last-message summary is updated once for the newest imported message.
 - Mention JIDs are retained as supplied by WhatsApp, including LIDs. Existing LID/phone-JID mappings remain available in group-participant identity data so callers can match aliases to saved contacts or use the full phone JID as a fallback identifier.
 - The `unread` field identifies eligible inbound rows. The badge can also include history messages that have yet to arrive. If there is no stored unread row, the anchor request returns the latest page without an anchor. On migration, the stored count seeds the newest inbound range, and recorded reads inside that range are deducted without adding older rows.
 
 **Status**: Implemented (`GET`; SQLite, pagination, oldest-unread anchor)
 
 ---
+
+### `GET /api/chats/:id/pins` and `POST /api/chats/:id/pins`
+
+GET returns up to three active pins in descending change order. Each includes the message preview fields and `expires` in Unix milliseconds. Expired pins disappear from results. Unpin timestamps prevent older history events from restoring removed pins.
+
+POST accepts `{"id":"msg-789","seconds":604800}`. Durations are 86400, 604800 or 2592000 seconds. Use 0 to unpin. Changes apply to everyone. The backend checks membership and admin restrictions in groups, sends a native pin event and saves the change after acknowledgement. A fourth pin returns HTTP 409. A live pin change publishes a chat invalidation and does not create an unread message.
 
 ### `POST /api/chats/:id/send`
 
@@ -306,6 +314,8 @@ Sends and persists a text message or a single attachment to a chat.
   "clientSendId": "client-generated-uuid"
 }
 ```
+
+Include `replyToId` on text or attachment sends to reply. The backend resolves the original from the same chat and constructs WhatsApp quote metadata. A missing target returns HTTP 404. Formatting markers remain in the text sent to WhatsApp and stored locally. The frontend renders them.
 
 `clientSendId` is an optional client-generated correlation ID. When supplied, the send response and the post-commit `message` invalidation include it so the frontend can reconcile its optimistic message with the WhatsApp message ID.
 

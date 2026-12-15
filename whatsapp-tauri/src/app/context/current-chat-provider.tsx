@@ -45,8 +45,9 @@ export type CurrentChatData = {
 
 export type CurrentChat = CurrentChatData & {
   loadCurrentChat: (chat: Partial<CurrentChatData>) => void;
-  sendMessage: (text: string) => boolean;
+  sendMessage: (text: string, quote?: Message["quote"]) => boolean;
   canUseWhatsApp: boolean;
+  loadTarget?: (id: string) => Promise<void>;
   loadOlderMessages: () => Promise<void>;
   loadNewerMessages?: () => Promise<void>;
   markVisibleMessagesRead: (chatId: string, ids: string[]) => void;
@@ -74,6 +75,7 @@ function toMessage(message: BackendMessage, fallbackContactId: string): Message 
     mediaType: message.mediaType,
     attachmentName: message.attachmentName,
     chatJid: message.chatJid,
+    quote: message.quote,
     mentionedJids: message.mentionedJids ?? [],
   };
 }
@@ -92,6 +94,7 @@ function sameMessage(a: Message, b: Message) {
     a.read === b.read && a.unread === b.unread && a.sent === b.sent && a.delivered === b.delivered &&
     a.pending === b.pending &&
     a.mediaType === b.mediaType && a.attachmentName === b.attachmentName && a.chatJid === b.chatJid &&
+    JSON.stringify(a.quote) === JSON.stringify(b.quote) &&
     a.mentionedJids?.length === b.mentionedJids?.length &&
     (a.mentionedJids ?? []).every((jid, index) => jid === b.mentionedJids?.[index]) &&
     (a.reactions === b.reactions || Boolean(a.reactions && b.reactions &&
@@ -193,7 +196,7 @@ export default function CurrentChatProvider({ children, canUseWhatsApp = true }:
   chatsRef.current = complete;
   currentChatRef.current = currentChat;
 
-  const requestPage = useCallback(async (chatId: string, direction: "initial" | "newer" | "older" | "forward") => {
+  const requestPage = useCallback(async (chatId: string, direction: "initial" | "newer" | "older" | "forward", target?: string) => {
     while (requestRef.current) {
       if (direction === "newer" || direction === "forward") return;
       await requestRef.current.done;
@@ -214,7 +217,7 @@ export default function CurrentChatProvider({ children, canUseWhatsApp = true }:
     try {
       const page = await listBackendMessages(chatId, {
         limit: 100,
-        anchor: direction === "initial" && currentChatRef.current.chatId === chatId && currentChatRef.current.unreadCount > 0
+        anchor: target ? `message:${target}` : direction === "initial" && currentChatRef.current.chatId === chatId && currentChatRef.current.unreadCount > 0
           ? "oldestUnread"
           : undefined,
         before: direction === "older" ? cached?.nextCursor ?? undefined : undefined,
@@ -248,7 +251,7 @@ export default function CurrentChatProvider({ children, canUseWhatsApp = true }:
             newerCursor: page.newerCursor ?? null,
             hasMore: page.hasMore,
             initialized: true,
-            unreadAnchorMessageId: page.anchorMessageId ?? null,
+            unreadAnchorMessageId: target ? null : page.anchorMessageId ?? null,
           }
         : direction === "older"
           ? {
@@ -297,7 +300,7 @@ export default function CurrentChatProvider({ children, canUseWhatsApp = true }:
         ? {
             ...prev,
             isLoading: false,
-            error: error instanceof Error ? error.message : "Failed to load messages",
+            error: target ? "Original message unavailable" : error instanceof Error ? error.message : "Failed to load messages",
           }
         : prev);
     } finally {
@@ -514,6 +517,11 @@ export default function CurrentChatProvider({ children, canUseWhatsApp = true }:
     });
   }, [canMarkEntireChatRead, readBatches, setChatUnreadCount]);
 
+  const loadTarget = useCallback(async (id: string) => {
+    const chatId = currentChatRef.current.chatId;
+    if (chatId) await requestPage(chatId, "initial", id);
+  }, [requestPage]);
+
   const loadOlderMessages = useCallback(async () => {
     const chatId = currentChatRef.current.chatId;
     if (!chatId) return;
@@ -533,7 +541,7 @@ export default function CurrentChatProvider({ children, canUseWhatsApp = true }:
     if (currentChatRef.current.chatId === chatId) await requestPage(chatId, "forward");
   }, [requestPage]);
 
-  const sendMessage = useCallback((text: string) => {
+  const sendMessage = useCallback((text: string, quote?: Message["quote"]) => {
     const trimmedText = text.trim();
     const chatId = currentChatRef.current.chatId;
     if (!canUseWhatsApp || !chatId || !trimmedText) return false;
@@ -544,6 +552,7 @@ export default function CurrentChatProvider({ children, canUseWhatsApp = true }:
     const optimisticId = `pending-${clientSendId}`;
     const optimisticMessage: Message = {
       id: optimisticId,
+      quote,
       clientSendId,
       contactId: fallbackContactId,
       message: trimmedText,
@@ -565,7 +574,7 @@ export default function CurrentChatProvider({ children, canUseWhatsApp = true }:
       ? { ...prev, messages: mergeMessages(prev.messages, [optimisticMessage]), error: null }
       : prev);
 
-    void sendBackendMessage(chatId, trimmedText, clientSendId).then((sentMessage) => {
+    void sendBackendMessage(chatId, trimmedText, clientSendId, quote?.id).then((sentMessage) => {
       const message = toMessage(sentMessage, fallbackContactId);
       const replaceOptimistic = (messages: Message[]) => {
         const withoutOptimistic = messages.filter(({ id, clientSendId: pendingSendId }) =>
@@ -605,8 +614,8 @@ export default function CurrentChatProvider({ children, canUseWhatsApp = true }:
   }, [canUseWhatsApp]);
 
   const value = useMemo(
-    () => ({ ...currentChat, canUseWhatsApp, loadCurrentChat, sendMessage, loadOlderMessages, loadNewerMessages, markVisibleMessagesRead, markEntireChatRead }),
-    [currentChat, canUseWhatsApp, loadCurrentChat, sendMessage, loadOlderMessages, loadNewerMessages, markVisibleMessagesRead, markEntireChatRead]
+    () => ({ ...currentChat, canUseWhatsApp, loadCurrentChat, sendMessage, loadTarget, loadOlderMessages, loadNewerMessages, markVisibleMessagesRead, markEntireChatRead }),
+    [currentChat, canUseWhatsApp, loadCurrentChat, sendMessage, loadTarget, loadOlderMessages, loadNewerMessages, markVisibleMessagesRead, markEntireChatRead]
   );
 
   return (

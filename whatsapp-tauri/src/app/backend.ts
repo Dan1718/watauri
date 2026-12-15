@@ -18,7 +18,17 @@ export type BackendProfile = {
   pushName: string;
 };
 
+export type Quote = { id: string; senderId: string; text: string; mediaType?: string; isFromMe?: boolean };
+export type Pin = Quote & { expires: number };
+
+export const getPins = (chat: string) => request<Pin[]>(`/api/chats/${encodeURIComponent(chat)}/pins`);
+export const changePin = (chat: string, id: string, seconds: number) =>
+  attachmentRequest<boolean>(`/api/chats/${encodeURIComponent(chat)}/pins`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id, seconds }),
+  });
+
 export type BackendMessage = {
+  quote?: Quote;
   id: string;
   clientSendId?: string;
   senderId: string;
@@ -45,7 +55,7 @@ export type MessagePage = {
 export type MessagePageOptions = {
   before?: string;
   after?: string;
-  anchor?: "oldestUnread";
+  anchor?: "oldestUnread" | `message:${string}`;
   limit?: number;
   signal?: AbortSignal;
 };
@@ -126,11 +136,11 @@ export const listBackendMessages = (
 
 export const listBackendContacts = () => request<BackendUser[]>("/api/contacts");
 
-export const sendBackendMessage = (chatId: string, text: string, clientSendId: string) =>
+export const sendBackendMessage = (chatId: string, text: string, clientSendId: string, replyToId?: string) =>
   request<BackendMessage>(`/api/chats/${chatId}/send`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ text, clientSendId }),
+    body: JSON.stringify({ text, clientSendId, replyToId }),
   });
 
 async function attachmentRequest<T>(path: string, init: RequestInit): Promise<T> {
@@ -142,14 +152,14 @@ async function attachmentRequest<T>(path: string, init: RequestInit): Promise<T>
   return result;
 }
 
-export async function sendBackendAttachment(chatId: string, file: File, caption: string) {
+export async function sendBackendAttachment(chatId: string, file: File, caption: string, replyToId?: string) {
   const body = new FormData();
   body.set("file", file);
   const { id } = await attachmentRequest<{ id: string }>("/api/media/upload", { method: "POST", body });
   return attachmentRequest<BackendMessage>(`/api/chats/${encodeURIComponent(chatId)}/send`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ mediaId: id, text: caption }),
+    body: JSON.stringify({ mediaId: id, text: caption, replyToId }),
   });
 }
 

@@ -56,7 +56,7 @@ button.selected-filter:not(:disabled):hover {
 
 .composer-action-button.is-send,
 .composer-action-button.is-send:not(:disabled):hover {
-  background-color: #00a884;
+  background-color: #21c063;
   color: #081c15;
 }
 

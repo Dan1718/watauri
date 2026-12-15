@@ -1,8 +1,9 @@
+import { MessageActions, QuotePreview, useActions } from "./message-actions";
 import { open } from "@tauri-apps/plugin-dialog";
 import { readFile, stat } from "@tauri-apps/plugin-fs";
 import { sendBackendAttachment } from "@/app/backend";
 import { FormEvent, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowDownIcon } from "@phosphor-icons/react";
+import { ArrowDownIcon, PaperPlaneRightIcon, MicrophoneIcon, PlusIcon, XIcon } from "@phosphor-icons/react";
 import dayjs from "dayjs";
 import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 import { Message } from "@/app/context/chats-provider";
@@ -91,6 +92,7 @@ const MessageRow = memo(function MessageRow({
 
   return (
     <div
+      data-message-row={message.id}
       className={`group/message flex w-full items-center ${
         message.isSentFromUser ? "justify-end" : "justify-start"
       } px-[2%] ${isLast ? "pb-0" : compact && !hasReactions ? "pb-0.5" : "pb-4"}`}
@@ -196,6 +198,9 @@ const MessageList = memo(function MessageList({
     () => new Map(messages.map((message, index) => [message.id, index])),
     [messages]
   );
+  const target = useActions()?.target;
+  const lastJump = useRef<typeof target>(undefined);
+  const targetIndex = target && messageIndexes.get(target.id);
   const previousMessages = useRef(messages);
   const [followingLatest, setFollowingLatest] = useState(openingUnreadCount === 0);
   const committedFirstItemIndex = useRef(INITIAL_ITEM_INDEX);
@@ -217,6 +222,25 @@ const MessageList = memo(function MessageList({
     previousMessages.current = messages;
     committedFirstItemIndex.current = firstItemIndex;
   }, [firstItemIndex, messages]);
+
+  useLayoutEffect(() => {
+    if (!target || lastJump.current === target || targetIndex === undefined) return;
+    setFollowingLatest(false);
+    virtuosoRef.current?.scrollToIndex({ index: targetIndex, align: "center" });
+    const scroller = scrollerRef.current;
+    if (!scroller) return;
+    const highlight = () => {
+      const item = scroller.querySelector<HTMLElement>(`[data-message-row="${CSS.escape(target.id)}"]`);
+      if (!item) return;
+      lastJump.current = target;
+      observer.disconnect();
+      item.animate([{ backgroundColor: "rgba(255,255,255,.16)" }, { backgroundColor: "transparent" }], { duration: 1500, easing: "ease-out" });
+    };
+    const observer = new MutationObserver(highlight);
+    observer.observe(scroller, { childList: true, subtree: true });
+    highlight();
+    return () => observer.disconnect();
+  }, [target, targetIndex]);
 
   useLayoutEffect(() => {
     if (scrollToBottomRequest) {
@@ -394,10 +418,11 @@ function Composer({
   onSent,
 }: {
   chatId: string;
-  sendMessage: (text: string) => boolean;
+  sendMessage: (text: string, quote?: Message["quote"]) => boolean;
   canUseWhatsApp: boolean;
   onSent: () => void;
 }) {
+  const actions = useActions();
   const [messageText, setMessageText] = useState("");
   const [recordingState, setRecordingState] = useState<"idle" | "recording" | "paused">("idle");
   const [recordingSeconds, setRecordingSeconds] = useState(0);
@@ -474,7 +499,8 @@ function Composer({
           throw new Error("Choose a non-empty file up to 32 MiB.");
         }
         const bytes = await readFile(attachment.path);
-        await sendBackendAttachment(chatId, new File([bytes], attachment.name), text);
+        await sendBackendAttachment(chatId, new File([bytes], attachment.name), text, actions?.quote?.id);
+        actions?.clear();
         setAttachment(null);
         setMessageText("");
         onSent();
@@ -487,7 +513,8 @@ function Composer({
       return;
     }
     if (!text) return;
-    if (sendMessage(text)) {
+    if (sendMessage(text, actions?.quote)) {
+      actions?.clear();
       setMessageText("");
       onSent();
     }
@@ -496,7 +523,11 @@ function Composer({
   const paused = recordingState === "paused";
 
   return (
-    <form className="z-30 m-2.5 flex w-[calc(100%-1.25rem)] flex-wrap items-center gap-y-2 rounded-[28px] bg-[#242626] p-1.5 shadow-sm" onSubmit={handleSubmit}>
+    <form className="z-30 m-2.5 flex w-[calc(100%-1.25rem)] flex-wrap items-end gap-y-1 rounded-[28px] bg-[#242626] p-1.5 shadow-sm" onSubmit={handleSubmit}>
+      {actions?.quote && <div className="flex w-full items-center gap-3 px-2 pt-1">
+        <QuotePreview quote={actions.quote} />
+        <button type="button" aria-label="Cancel reply" className="grid size-9 shrink-0 place-items-center rounded-full text-white/70 hover:bg-white/10" onClick={actions.clear}><XIcon size={18} /></button>
+      </div>}
       {attachment ? (
         <div className="flex items-center w-full gap-3 text-sm text-white">
           <span className="min-w-0 truncate" title={attachment.name}>{attachment.name}</span>
@@ -521,13 +552,7 @@ function Composer({
             style={{ zIndex: 1 }}
             onClick={() => setIsDrawerOpen((open) => !open)}
           >
-            <span
-              aria-hidden="true"
-              className="material-symbols-outlined grid size-6 place-items-center !text-[24px] transition-transform duration-200 ease-out will-change-transform motion-reduce:transition-none"
-              style={{ color: "white", transform: `rotate(${isDrawerOpen ? 45 : 0}deg)` }}
-            >
-              {isDrawerOpen ? "add" : "attach_file"}
-            </span>
+            <PlusIcon size={24} className="transition-transform motion-reduce:transition-none" style={{ transform: `rotate(${isDrawerOpen ? 45 : 0}deg)` }} />
           </button>
           <div
             className={`absolute z-20 size-6 motion-reduce:transition-none ${isDrawerOpen ? "opacity-100" : "opacity-0"} ${isDrawerReady ? "" : "pointer-events-none"}`}
@@ -706,15 +731,13 @@ function Composer({
         type={canSubmit ? "submit" : "button"}
         disabled={!canUseWhatsApp || transferState !== "idle"}
         aria-label={isRecording ? "Send voice message" : canSubmit ? "Send message" : "Record voice message"}
-        className={`composer-action-button relative grid size-11 shrink-0 place-items-center overflow-hidden rounded-full transition-colors duration-200 ${isRecording || canSubmit ? "is-send" : "bg-[#242626] text-white"}`}
+        className={`composer-action-button relative my-0.5 grid size-10 shrink-0 place-items-center overflow-hidden rounded-full transition-colors duration-200 ${isRecording || canSubmit ? "is-send" : "bg-[#242626] text-white"}`}
         onClick={!isRecording && !canSubmit ? () => {
           setRecordingSeconds(0);
           setRecordingState("recording");
         } : undefined}
       >
-        <span aria-hidden="true" className={`material-symbols-outlined absolute !text-[25px] transition-all duration-200 ${isRecording || canSubmit ? "-translate-y-2 scale-50 opacity-0" : "translate-y-0 scale-100 opacity-100"}`} style={{ color: "white" }}>mic</span>
-        <span aria-hidden="true" className={`material-symbols-outlined absolute !text-[25px] text-[#081c15] transition-all duration-200 ${canSubmit ? "translate-y-0 scale-100 opacity-100" : "translate-y-2 scale-50 opacity-0"}`}>arrow_upward</span>
-        <span aria-hidden="true" className={`material-symbols-outlined absolute !text-[25px] text-[#081c15] transition-all duration-200 ${isRecording ? "translate-y-0 scale-100 opacity-100" : "translate-y-2 scale-50 opacity-0"}`}>arrow_upward</span>
+        {canSubmit || isRecording ? <PaperPlaneRightIcon size={21} /> : <MicrophoneIcon size={23} />}
       </button>
     </form>
   );
@@ -781,7 +804,7 @@ export default function CurrentChat() {
   useEffect(() => {
     if (!chatId) return;
     const closeChatOnEscape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (event.key !== "Escape" || event.defaultPrevented || document.querySelector('[role="menu"]:popover-open')) return;
       if (event.target instanceof Element && event.target.closest('[role="menu"], [role="dialog"], [aria-modal="true"]')) return;
       loadCurrentChat({ chatId: null });
     };
@@ -806,40 +829,42 @@ export default function CurrentChat() {
       <MediaSelection chatId={chatId}>
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <div className="relative flex min-h-0 min-w-0 flex-1 flex-col items-center justify-end bg-[#161717] bg-[url('/background.webp')] bg-repeat bg-[length:594px_auto]">
-          <MessageList
-            key={`messages:${chatId}`}
-            chatId={chatId}
-            messages={messages}
-            contacts={group?.contacts}
-            isGroup={Boolean(group)}
-            blueTickEnabled={blueTickEnabled}
-            isLoading={isLoading}
-            error={error}
-            hasMoreMessages={hasMoreMessages}
-            hasNewerMessages={hasNewerMessages}
-            loadNewerMessages={loadNewerMessages}
-            loadOlderMessages={loadOlderMessages}
-            canUseWhatsApp={canUseWhatsApp}
-            markVisibleMessagesRead={markVisibleMessagesRead}
-            markEntireChatRead={markEntireChatRead}
-            onOpenMention={openMentionedChat}
-            unreadCount={unreadCount}
-            unreadAnchorMessageId={unreadAnchorMessageId}
-            scrollToBottomRequest={scrollToBottomRequest}
-          />
-          {cannotSend ? (
-            <div className="z-30 w-full px-4 pb-2 pt-2">
-              <p className="rounded-full bg-[#242626] px-4 py-3 text-center text-sm text-white/55" role="status">You don&apos;t have permission to send a message</p>
-            </div>
-          ) : (
-            <Composer
-              key={`composer:${chatId}`}
+          <MessageActions key={chatId} chat={chatId} canSend={!cannotSend && canUseWhatsApp}>
+            <MessageList
+              key={`messages:${chatId}`}
               chatId={chatId}
-              sendMessage={sendMessage}
+              messages={messages}
+              contacts={group?.contacts}
+              isGroup={Boolean(group)}
+              blueTickEnabled={blueTickEnabled}
+              isLoading={isLoading}
+              error={error}
+              hasMoreMessages={hasMoreMessages}
+              hasNewerMessages={hasNewerMessages}
+              loadNewerMessages={loadNewerMessages}
+              loadOlderMessages={loadOlderMessages}
               canUseWhatsApp={canUseWhatsApp}
-              onSent={() => setScrollToBottomRequest((request) => request + 1)}
+              markVisibleMessagesRead={markVisibleMessagesRead}
+              markEntireChatRead={markEntireChatRead}
+              onOpenMention={openMentionedChat}
+              unreadCount={unreadCount}
+              unreadAnchorMessageId={unreadAnchorMessageId}
+              scrollToBottomRequest={scrollToBottomRequest}
             />
-          )}
+            {cannotSend ? (
+              <div className="z-30 w-full px-4 pb-2 pt-2">
+                <p className="rounded-full bg-[#242626] px-4 py-3 text-center text-sm text-white/55" role="status">You don&apos;t have permission to send a message</p>
+              </div>
+            ) : (
+              <Composer
+                key={`composer:${chatId}`}
+                chatId={chatId}
+                sendMessage={sendMessage}
+                canUseWhatsApp={canUseWhatsApp}
+                onSent={() => setScrollToBottomRequest((request) => request + 1)}
+              />
+            )}
+          </MessageActions>
         </div>
         {infoOpen ? (
           <ChatInfoPanel

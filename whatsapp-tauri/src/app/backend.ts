@@ -19,7 +19,7 @@ export type BackendProfile = {
 };
 
 export type Quote = { id: string; senderId: string; text: string; mediaType?: string; isFromMe?: boolean };
-export type Pin = Quote & { expires: number };
+export type Pin = Quote & { expires: number; mentionedJids?: string[] };
 
 export const getPins = (chat: string) => request<Pin[]>(`/api/chats/${encodeURIComponent(chat)}/pins`);
 export const changePin = (chat: string, id: string, seconds: number) =>

@@ -47,7 +47,7 @@ func TestReplyWireAndHistory(t *testing.T) {
 
 func TestPinsRespectExpiryAndOutOfOrderHistory(t *testing.T) {
 	newTestStore(t)
-	insertTestMessages(t, Message{ID: "m", Text: "hello", Timestamp: "2026-01-01T00:00:00Z"})
+	insertTestMessages(t, Message{ID: "m", Text: "hello @123 @456", MentionedJIDs: []string{"123@lid", "456@s.whatsapp.net"}, Timestamp: "2026-01-01T00:00:00Z"})
 	now := time.Now()
 	key := &waCommon.MessageKey{ID: proto.String("m")}
 	info := &waWeb.WebMessageInfo{Key: key, PinInChat: &waWeb.PinInChat{Type: waWeb.PinInChat_PIN_FOR_ALL.Enum(), SenderTimestampMS: proto.Int64(now.UnixMilli()), MessageAddOnContextInfo: &waWeb.MessageAddOnContextInfo{MessageAddOnDurationInSecs: proto.Uint32(86400)}}}
@@ -55,8 +55,11 @@ func TestPinsRespectExpiryAndOutOfOrderHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	pins, err := store.activePins(t.Context(), "c1")
-	if err != nil || len(pins) != 1 || pins[0].Text != "hello" || pins[0].Expires != now.Add(24*time.Hour).UnixMilli() {
+	if err != nil || len(pins) != 1 || pins[0].Text != "hello @123 @456" || pins[0].Expires != now.Add(24*time.Hour).UnixMilli() {
 		t.Fatalf("%+v %v", pins, err)
+	}
+	if got := pins[0].MentionedJIDs; len(got) != 2 || got[0] != "123@lid" || got[1] != "456@s.whatsapp.net" {
+		t.Fatalf("pin lost ordered mentions: %v", got)
 	}
 	wire := &waE2E.Message{PinInChatMessage: &waE2E.PinInChatMessage{Key: key, Type: waE2E.PinInChatMessage_UNPIN_FOR_ALL.Enum()}}
 	if err := store.applyPin("c1", wire, now.Add(time.Second)); err != nil {

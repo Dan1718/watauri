@@ -16,8 +16,7 @@ import { useCurrentChat } from "@/app/hooks/use-current-chat";
 import { formatTime, getDisplayNameFromJid, resolveContactDisplayName } from "@/app/utils";
 import MessageStatusIcon from "../message-status-icon";
 import { useProfile } from "@/app/hooks/use-profile";
-import { createPortal } from "react-dom";
-import { splitMessageContent, type MessageContentPart } from "../tab-active-panel/chat-message";
+import { splitMessageContent, type MessageContentPart } from "../tab-active-panel/message-text";
 import { resolveMessageIdentity } from "@/app/utils/message-identity";
 
 const unreadCountFormatter = new Intl.NumberFormat("en", {
@@ -93,15 +92,15 @@ const ChatRow = memo(function ChatRow({
         page: 0,
         unreadCount: chat.unreadCount,
       })}
-      className={`outline-none flex items-center text-left w-full gap-4 p-3.5 hover:bg-white/5 rounded-xl cursor-pointer ${
-        isCurrent ? "bg-[#2e2f2f] hover:bg-[#2e2f2f]" : ""
+      className={`outline-none flex items-center text-left w-full gap-3 h-[72px] px-3 rounded-xl cursor-pointer ${
+        isCurrent ? "bg-selected hover:bg-selected" : "hover:bg-white/5"
       }`}
     >
       <div className="shrink-0">
         {!chat.group ? (
-          <Profile size="13" url={avatar} />
+          <Profile size="12" url={avatar} />
         ) : (
-          <Profile size="13" url={chat.groupAvatar}>
+          <Profile size="12" url={chat.groupAvatar}>
             {!chat.groupAvatar ? (
               <div className="h-full w-full flex justify-center items-center bg-white/50">
                 <UsersThreeIcon className="size-7 text-white" weight="fill" />
@@ -111,7 +110,7 @@ const ChatRow = memo(function ChatRow({
         )}
       </div>
       <div className="min-w-0 flex-1 flex flex-col justify-center items-start">
-        <p className="text-white truncate text-[17px] leading-6 mb-1 w-full" style={{ textAlign: "left" }}>
+        <p className="text-white truncate text-base leading-6 mb-0.5 w-full" style={{ textAlign: "left" }}>
           {name}
         </p>
         <div className="flex justify-start items-center gap-1 w-full">
@@ -126,12 +125,12 @@ const ChatRow = memo(function ChatRow({
             />
           )}
           {lastMessage && typingMatchesLastSender ? (
-            <p className="text-[#21c063] truncate text-[15px]">{metaMessage}</p>
+            <p className="text-accent truncate text-[15px]">{metaMessage}</p>
           ) : (
             <p
-              className={`text-[15px] leading-5 ${
+              className={`text-sm leading-5 ${
                 !lastMessage || chat.read || lastMessage.isSentFromUser
-                  ? "text-white/60"
+                  ? "text-secondary"
                   : "text-white font-semibold"
               } whitespace-nowrap truncate text-ellipsis overflow-hidden`}
             >
@@ -140,12 +139,12 @@ const ChatRow = memo(function ChatRow({
           )}
         </div>
       </div>
-      <div className="shrink-0 flex flex-col justify-center items-end">
+      <div className="shrink-0 flex h-[46px] flex-col items-end">
         <p
-          className={`text-[13px] ${
+          className={`text-xs leading-5 ${
             !lastMessage || chat.read || lastMessage.isSentFromUser
-              ? "text-white/60"
-              : "text-[#21c063] font-semibold"
+              ? "text-secondary"
+              : "text-accent font-semibold"
           }`}
         >
           {lastMessage ? formatTime(lastMessage.timestamp) : ""}
@@ -157,8 +156,8 @@ const ChatRow = memo(function ChatRow({
             style={{
               backgroundColor: "#21c063",
               color: "#081c15",
-              height: 22,
-              minWidth: 22,
+              height: 20,
+              minWidth: 20,
               paddingInline: chat.unreadCount < 10 ? 0 : 6,
             }}
           >
@@ -273,110 +272,51 @@ const ChatList = memo(function ChatList({
 });
 
 function ChatHeaderMenu() {
-  const [isOpen, setIsOpen] = useState(false);
-  const menuRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
-  const [position, setPosition] = useState({ left: 0, top: 0 });
-
-  const updatePosition = () => {
-    const rect = triggerRef.current?.getBoundingClientRect();
-    if (!rect) return;
-    setPosition({
-      left: rect.left + window.scrollX,
-      top: rect.bottom + window.scrollY + 6,
-    });
-  };
-
-  const toggleMenu = () => {
-    if (!isOpen) updatePosition();
-    setIsOpen((open) => !open);
-  };
-
-  useEffect(() => {
-    if (!isOpen) return;
-
-    const closeMenu = (event: MouseEvent) => {
-      const target = event.target as Node;
-      if (menuRef.current?.contains(target) || triggerRef.current?.contains(target)) return;
-      setIsOpen(false);
-    };
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.stopPropagation();
-        setIsOpen(false);
-      }
-    };
-
-    updatePosition();
-    document.addEventListener("mousedown", closeMenu);
-    document.addEventListener("keydown", closeOnEscape);
-    window.addEventListener("resize", updatePosition);
-    return () => {
-      document.removeEventListener("mousedown", closeMenu);
-      document.removeEventListener("keydown", closeOnEscape);
-      window.removeEventListener("resize", updatePosition);
-    };
-  }, [isOpen]);
 
   return (
     <>
       <button
-        aria-expanded={isOpen}
+        aria-haspopup="menu"
         aria-label="Open chat menu"
-        className="flex cursor-pointer items-center justify-center rounded-full bg-transparent p-2 outline-none hover:bg-gray-700/90"
-        onClick={toggleMenu}
+        className="grid size-10 place-items-center rounded-full text-white hover:bg-selected"
+        popoverTarget="chat-list-menu"
         ref={triggerRef}
         type="button"
       >
-        <DotsThreeVerticalIcon className="size-6 text-white" weight="bold" />
+        <DotsThreeVerticalIcon className="size-6" weight="bold" />
       </button>
-      {typeof document !== "undefined"
-        ? createPortal(
-          <div
-            className="rounded-2xl border border-white/10 p-2 shadow-[0_18px_48px_rgba(0,0,0,0.45)]"
-            ref={menuRef}
-            role="menu"
-            style={{
-              backgroundColor: "#161717",
-              left: position.left,
-              opacity: isOpen ? 1 : 0,
-              pointerEvents: isOpen ? "auto" : "none",
-              position: "absolute",
-              top: position.top,
-              transform: isOpen ? "scale(0.86)" : "scale(0.72)",
-              transformOrigin: "top left",
-              transition: `opacity ${isOpen ? 140 : 70}ms ease-out, transform 180ms cubic-bezier(0.22, 1, 0.36, 1)`,
-              zIndex: 9999,
-            }}
-          >
-            {headerMenuItems.map(({ label, icon, dangerous, dividerAfter }) => (
-              <div key={label}>
-                <button
-                  className="my-0.5 flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-[15px] leading-5 whitespace-nowrap transition-colors duration-150"
-                  role="menuitem"
-                  style={{ color: "#ffffff" }}
-                  type="button"
-                  onMouseOver={(event) => {
-                    event.currentTarget.style.backgroundColor = dangerous ? "#2e1d1f" : "#2e2f2f";
-                    event.currentTarget.style.color = dangerous ? "#db8690" : "#ffffff";
-                  }}
-                  onMouseOut={(event) => {
-                    event.currentTarget.style.backgroundColor = "transparent";
-                    event.currentTarget.style.color = "#ffffff";
-                  }}
-                >
-                  <svg aria-hidden="true" className="size-5 shrink-0" fill="currentColor" viewBox="0 -960 960 960">
-                    <path d={icon} />
-                  </svg>
-                  <span>{label}</span>
-                </button>
-                {dividerAfter ? <div className="mx-3 mt-1 mb-2 h-px bg-white/10" /> : null}
-              </div>
-            ))}
-          </div>,
-          document.body,
-        )
-        : null}
+      <div
+        id="chat-list-menu"
+        popover="auto"
+        role="menu"
+        className="fixed inset-auto m-0 max-h-[calc(100dvh-72px)] overflow-y-auto rounded-xl bg-[#292b2b] p-1.5 text-white shadow-xl"
+        onBeforeToggle={event => {
+          const rect = triggerRef.current?.getBoundingClientRect();
+          if (!rect || event.newState !== "open") return;
+          event.currentTarget.style.top = rect.bottom + 4 + "px";
+          event.currentTarget.style.right = window.innerWidth - rect.right + "px";
+        }}
+        onToggle={event => {
+          if (event.newState === "open") event.currentTarget.querySelector("button")?.focus();
+        }}
+      >
+        {headerMenuItems.map(({ label, icon, dangerous, dividerAfter }) => (
+          <div key={label}>
+            <button
+              className={`flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm whitespace-nowrap hover:bg-white/10 focus-visible:bg-white/10 ${dangerous ? "text-[#ff859b]" : ""}`}
+              role="menuitem"
+              type="button"
+            >
+              <svg aria-hidden="true" className="size-5 shrink-0" fill="currentColor" viewBox="0 -960 960 960">
+                <path d={icon} />
+              </svg>
+              <span>{label}</span>
+            </button>
+            {dividerAfter ? <div className="mx-3 mt-1 mb-2 h-px bg-white/10" /> : null}
+          </div>
+        ))}
+      </div>
     </>
   );
 }
@@ -447,14 +387,14 @@ function Chats({ selectedTab }: { selectedTab: string }) {
   }
 
   return (
-    <section className="w-full h-full flex flex-col gap-3 px-2.5 pt-3.5 relative">
+    <section className="w-full h-full flex flex-col gap-2 px-2 pt-2.5 relative">
       <section className="flex justify-between items-center px-3">
         <p className="text-white text-2xl font-bold tracking-tight capitalize">
           {selectedTab === "chats" ? "WhatsApp" : selectedTab}
         </p>
-        <section className="flex flex-row-reverse items-center gap-2">
-          <TooltipWrapper showTooltip={false} onClick={openNewChatWindow}>
-            <svg aria-hidden="true" className="size-11 -m-2 rounded-full bg-[#21c063] p-2.5 text-[#081c15]" fill="none" viewBox="0 0 24 24">
+        <section className="flex items-center gap-2">
+          <TooltipWrapper tab="New chat" showTooltip={false} onClick={openNewChatWindow}>
+            <svg aria-hidden="true" className="size-6 text-white" fill="none" viewBox="0 0 24 24">
               <path fill="currentColor" d="M9.53 13h1.98v1.97c0 .43.25.85.67.98a1 1 0 0 0 1.31-.94v-2.02h1.98c.43 0 .85-.25.98-.67a1 1 0 0 0-.94-1.31h-2.02V9.03c0-.43-.25-.85-.67-.98a1 1 0 0 0-1.31.94v2.02H9.49a1 1 0 0 0-.94 1.31c.13.42.55.67.98.67Z" />
               <path fill="currentColor" fillRule="evenodd" d="M.94 5.53 3 8.85v8.48C3 18.81 4.2 20 5.67 20h13.66c1.48 0 2.67-1.2 2.67-2.67V6.67C22 5.19 20.8 4 19.33 4H1.8a1 1 0 0 0-.85 1.53ZM5 8.28v9.05c0 .37.3.67.67.67h13.66c.37 0 .67-.3.67-.67V6.67c0-.37-.3-.67-.67-.67H3.6L5 8.28Z" clipRule="evenodd" />
             </svg>
@@ -464,11 +404,11 @@ function Chats({ selectedTab }: { selectedTab: string }) {
           </div>
         </section>
       </section>
-      <section className="w-full flex flex-col gap-1 px-3">
+      <section className="@container w-full flex flex-col gap-1 px-2">
         <div className="relative">
-          <MagnifyingGlassIcon aria-hidden="true" className="pointer-events-none absolute left-4 top-1/2 z-10 size-5 -translate-y-1/2 text-white/60" />
+          <MagnifyingGlassIcon aria-hidden="true" className="pointer-events-none absolute left-4 top-1/2 z-10 size-5 -translate-y-1/2 text-secondary" />
           <input
-            className="w-full rounded-full border-2 border-transparent bg-[#2e2f2f] h-11 text-[15px] pl-12 pr-10 text-white caret-[#21c063] outline-none placeholder-white/60 hover:border-gray-600 focus:border-[#21c063] focus:bg-[#161717]"
+            className="w-full rounded-full border-2 border-transparent bg-selected h-10 text-[15px] pl-12 pr-10 text-white caret-accent outline-none placeholder-white/60 hover:border-gray-600 focus:border-accent focus:bg-panel"
             placeholder="Search or start a new chat"
             value={search}
             onChange={(event) => changeSearch(event.target.value)}
@@ -495,15 +435,15 @@ function Chats({ selectedTab }: { selectedTab: string }) {
             </button>
           ) : null}
         </div>
-        <div className="flex justify-start items-center text-white flex-wrap gap-2 mt-2">
+        <div className="flex justify-start items-center text-white flex-wrap gap-1.5 @max-[320px]:gap-1 mt-1.5">
           {Object.values(Filters).map((f: string) => (
             <button
               key={f}
               className={`${
                 f === filter
-                  ? "selected-filter bg-[#103529] text-green-100 border-white/10"
-                  : "border-white/10 text-white/60 hover:bg-white/10"
-              } text-sm font-medium py-1.5 px-3 border rounded-full cursor-pointer capitalize`}
+                  ? "selected-filter bg-[#103529] text-[#d9fdd3] border-transparent"
+                  : "border-white/10 text-secondary hover:bg-white/10"
+              } text-sm font-medium py-1 px-3 @max-[320px]:px-2 @max-[320px]:text-[13px] border rounded-full cursor-pointer capitalize`}
               onClick={() => updateFilter(f)}
             >
               {f}

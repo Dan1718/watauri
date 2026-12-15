@@ -37,7 +37,7 @@ export function MediaSelection({ chatId, children, header }: { chatId: string; c
   } : null;
   return <Selection.Provider value={selection}>
     {header(items || batch?.running ? undefined : () => setItems([]))}
-    {(items || batch) && <div className="flex flex-wrap items-center justify-end gap-3 bg-[#242626] px-4 py-1 text-sm text-white">
+    {(items || batch) && <div className="flex flex-wrap items-center justify-end gap-3 bg-raised px-4 py-1 text-sm text-white">
       {batch && <div className="mr-auto max-h-32 overflow-auto" role="status">
         {batch.error ?? (batch.running ? `Downloading ${batch.results.length} of ${batch.items.length}…`
           : `${batch.results.length - failed.length} saved · ${failed.length} failed`)}

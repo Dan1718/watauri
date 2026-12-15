@@ -18,18 +18,10 @@ export default function ContactHeader({ infoOpen, onToggleInfo, onSelectMedia }:
   const menu = useRef<HTMLDivElement>(null);
   const { contact, group } = useCurrentChat();
 
-  const renderContactStatus = () => {
-    return (
-      <p className="text-sm text-white/60">
-        {contact?.typing ? "typing" : "online"}
-      </p>
-    );
-  };
-
   const renderChatOptions = () => {
     return (
-      <section className="flex justify-end items-center gap-2">
-        <TooltipWrapper showTooltip={false}>
+      <section className="flex shrink-0 justify-end items-center gap-2">
+        <TooltipWrapper tab="Video call" showTooltip={false}>
           <div className="flex justify-between items-center gap-1">
             <VideoCameraIcon className="text-white size-5" weight="bold" />
             <CaretDownIcon className="text-white size-5" weight="bold" />
@@ -78,16 +70,16 @@ export default function ContactHeader({ infoOpen, onToggleInfo, onSelectMedia }:
       })
     ).join(", ");
     return (
-      <div className="h-auto w-full flex gap-4 justify-between items-center bg-[#161717] py-3.5 px-4">
+      <div className="h-auto w-full flex gap-4 justify-between items-center bg-panel shrink-0 py-2.5 px-4">
         <div className="flex min-w-0 items-center justify-start gap-4">
-          <Profile size="11" url={group.avatar}>
+          <Profile size="10" url={group.avatar}>
             {!group.avatar ? <div className="h-full w-full flex justify-center items-center bg-white/50">
               <UsersThreeIcon className="size-6 text-white" weight="fill" />
             </div> : undefined}
           </Profile>
           <div className="min-w-0">
-            <p className="truncate text-[17px] font-semibold text-white">{group.name}</p>
-            {members && <p className="truncate text-sm text-white/60">{members}</p>}
+            <p className="truncate text-base font-medium text-white">{group.name}</p>
+            {members && <p className="truncate text-[13px] text-secondary">{members}</p>}
           </div>
         </div>
         <div>{renderChatOptions()}</div>
@@ -95,13 +87,13 @@ export default function ContactHeader({ infoOpen, onToggleInfo, onSelectMedia }:
     );
   }
   return (
-    <div className="w-full h-fit bg-[#161717] z-50">
-      <div className="flex gap-4 h-full w-full justify-between items-center py-3.5 px-4">
+    <div className="w-full shrink-0 h-fit bg-panel z-50">
+      <div className="flex gap-4 h-full w-full justify-between items-center shrink-0 py-2.5 px-4">
         <div className="flex min-w-0 gap-4 justify-start items-center">
-          <Profile size="11" url={contact?.contactAvatar} />
+          <Profile size="10" url={contact?.contactAvatar} />
           <div className="flex min-w-0 flex-col">
-            <p className="truncate text-[17px] font-semibold text-white">{contact?.displayName}</p>
-            {renderContactStatus()}
+            <p className="truncate text-base font-medium text-white">{contact?.displayName}</p>
+            {contact?.typing && <p className="truncate text-[13px] text-accent">typing…</p>}
           </div>
         </div>
         <div>{renderChatOptions()}</div>

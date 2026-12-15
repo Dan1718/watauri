@@ -1,10 +1,15 @@
+import { findDirectChat } from "@/app/utils/contact-lookup";
 import { serializeMentions, type Mention } from "./composer-mentions";
 import { MessageActions, QuotePreview, useActions } from "./message-actions";
 import { open } from "@tauri-apps/plugin-dialog";
 import { readFile, stat } from "@tauri-apps/plugin-fs";
 import { sendBackendAttachment } from "@/app/backend";
 import { FormEvent, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowDownIcon, PaperPlaneRightIcon, MicrophoneIcon, PlusIcon, XIcon } from "@phosphor-icons/react";
+import {
+  ArrowDownIcon, CalendarBlankIcon, CameraIcon, MicrophoneIcon, PaperclipIcon,
+  PaperPlaneRightIcon, PauseIcon, PlayIcon, PlusCircleIcon, PlusIcon, RecordIcon,
+  TrashIcon, UserIcon, XIcon,
+} from "@phosphor-icons/react";
 import dayjs from "dayjs";
 import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 import { Message } from "@/app/context/chats-provider";
@@ -22,7 +27,8 @@ import ChatInfoPanel from "./chat-info-panel";
 import ComposerInput from "./composer-input";
 import { MediaSelection } from "./media";
 import ContactHeader from "./contact-header";
-import ChatMessage, { MentionTarget } from "./chat-message";
+import ChatMessage from "./chat-message";
+import type { MentionTarget } from "./message-text";
 import MessageReactions from "./message-reactions";
 
 const INITIAL_ITEM_INDEX = 1_000_000;
@@ -51,7 +57,7 @@ function DatePill({ timestamp, floating = false }: {
 }) {
   return (
     <div className={floating ? undefined : "flex w-full justify-center px-4 py-3"}>
-      <p className="rounded-full border border-white/10 bg-[#182229]/95 px-2.5 py-1 text-[11px] font-medium text-white/60 shadow-sm backdrop-blur-sm">
+      <p className="rounded-lg bg-raised px-3 py-1.5 text-xs font-medium text-secondary shadow-sm">
         {formatMessageDay(timestamp)}
       </p>
     </div>
@@ -96,11 +102,11 @@ const MessageRow = memo(function MessageRow({
       data-message-row={message.id}
       className={`group/message flex w-full items-center ${
         message.isSentFromUser ? "justify-end" : "justify-start"
-      } px-[2%] ${isLast ? "pb-0" : compact && !hasReactions ? "pb-0.5" : "pb-4"}`}
+      } px-[5%] ${isLast ? "pb-0" : compact && !hasReactions ? "pb-0.5" : "pb-3"}`}
     >
       <div
         className={`relative flex min-w-0 items-center gap-2 ${
-          isGroup ? "max-w-[min(100%,calc(60%+5rem))]" : "max-w-[85%]"
+          isGroup ? "max-w-[min(100%,calc(60%+5rem))]" : "max-w-[min(92%,calc(70%+3rem))]"
         } ${message.isSentFromUser ? "justify-end" : "justify-start"}`}
       >
         {message.isSentFromUser ? (
@@ -184,6 +190,8 @@ const MessageList = memo(function MessageList({
   const mentionIdentities = useMemo(() => Object.values(contacts ?? {}).filter((contact) => contact !== undefined), [contacts]);
   const resolveLegacyMention = useCallback((identifier: string) =>
     resolveMessageIdentity(identifier, mentionIdentities, getContact, true), [mentionIdentities, getContact]);
+  const { loadLatestMessages } = useCurrentChat();
+  const [jumpingToLatest, setJumpingToLatest] = useState(false);
   const openingUnreadCount = useRef(unreadCount).current;
   const [openingPositioned, setOpeningPositioned] = useState(false);
   const setScroller = useViewportReadMarking(
@@ -242,6 +250,21 @@ const MessageList = memo(function MessageList({
     highlight();
     return () => observer.disconnect();
   }, [target, targetIndex]);
+
+  useLayoutEffect(() => {
+    if (!jumpingToLatest || isLoading) return;
+    if (error || !messages.length) {
+      setJumpingToLatest(false);
+      return;
+    }
+    if (hasNewerMessages) return;
+    // Wait for Virtuoso to commit the replacement window before targeting LAST.
+    const frame = requestAnimationFrame(() => {
+      virtuosoRef.current?.scrollToIndex({ index: "LAST", align: "end", behavior: "auto" });
+      setJumpingToLatest(false);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [jumpingToLatest, isLoading, error, hasNewerMessages, messages.length]);
 
   useLayoutEffect(() => {
     if (scrollToBottomRequest) {
@@ -348,8 +371,8 @@ const MessageList = memo(function MessageList({
           const next = messages[index + 1];
           const startsNewDay = !previous || !isSameMessageDay(previous.timestamp, message.timestamp);
           const endsDay = !next || !isSameMessageDay(message.timestamp, next.timestamp);
-          const repeatedIncomingSender = isGroup && !message.isSentFromUser &&
-            !startsNewDay && !previous?.isSentFromUser && previous?.contactId === message.contactId;
+          const startsGroup = startsNewDay || previous.isSentFromUser !== message.isSentFromUser ||
+            previous.contactId !== message.contactId;
           const compact = next?.isSentFromUser === message.isSentFromUser &&
             next?.contactId === message.contactId && !endsDay;
           const senderId = normalizeJid(message.contactId);
@@ -379,7 +402,7 @@ const MessageList = memo(function MessageList({
                 mentionTargets={mentionTargets}
                 resolveLegacyMention={resolveLegacyMention}
                 onOpenMention={onOpenMention}
-                showSender={!repeatedIncomingSender}
+                showSender={startsGroup}
                 compact={compact}
                 isLast={index === messages.length - 1}
                 blueTickEnabled={blueTickEnabled}
@@ -390,22 +413,24 @@ const MessageList = memo(function MessageList({
           );
         }}
       />
-      {!isAtBottom && unreadCount > 0 ? (
+      {!isAtBottom ? (
         <button
           type="button"
-          aria-label={`Jump to ${unreadCount} new ${unreadCount === 1 ? "message" : "messages"}`}
+          disabled={jumpingToLatest || isLoading}
+          aria-label={unreadCount ? `Jump to ${unreadCount} new ${unreadCount === 1 ? "message" : "messages"}` : "Jump to latest message"}
           className="absolute bottom-3 left-1/2 z-20 flex -translate-x-1/2 items-center gap-2 rounded-full border border-white/10 bg-[#111b21]/95 px-2 py-1.5 text-xs font-medium text-[#00a884] shadow-lg backdrop-blur-sm transition hover:bg-[#202c33] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#00a884]"
-          onClick={() => virtuosoRef.current?.scrollToIndex({
-            index: "LAST",
-            align: "end",
-            behavior: "smooth",
-          })}
+          onClick={() => {
+            setJumpingToLatest(true);
+            if (hasNewerMessages) void loadLatestMessages();
+          }}
         >
-          <span className="rounded-full bg-[#00a884] px-1.5 py-0.5 text-[10px] font-semibold text-[#0b141a]">
-            {unreadCount}
-          </span>
-          <span>New {unreadCount === 1 ? "Message" : "Messages"}</span>
-          <ArrowDownIcon aria-hidden="true" size={14} weight="bold" />
+          {unreadCount > 0 && <>
+            <span className="rounded-full bg-accent px-1.5 py-0.5 text-[10px] font-semibold text-[#0b141a]">
+              {unreadCount}
+            </span>
+            <span>New {unreadCount === 1 ? "Message" : "Messages"}</span>
+          </>}
+          <ArrowDownIcon aria-hidden="true" size={16} weight="bold" />
         </button>
       ) : null}
     </div>
@@ -529,7 +554,7 @@ function Composer({
   const paused = recordingState === "paused";
 
   return (
-    <form className="z-30 m-2.5 flex w-[calc(100%-1.25rem)] flex-wrap items-end gap-y-1 rounded-[28px] bg-[#242626] p-1.5 shadow-sm" onSubmit={handleSubmit}>
+    <form className="z-30 mx-3 my-2 flex w-[calc(100%-1.5rem)] flex-wrap items-end gap-y-1 rounded-[28px] bg-raised p-1.5 shadow-sm" onSubmit={handleSubmit}>
       {actions?.quote && <div className="flex w-full items-center gap-3 px-2 pt-1">
         <QuotePreview quote={actions.quote} />
         <button type="button" aria-label="Cancel reply" className="grid size-9 shrink-0 place-items-center rounded-full text-white/70 hover:bg-white/10" onClick={actions.clear}><XIcon size={18} /></button>
@@ -554,7 +579,7 @@ function Composer({
             type="button"
             aria-label={isDrawerOpen ? "Close attachments" : "Open attachments"}
             aria-expanded={isDrawerOpen}
-            className="composer-action-button absolute left-0 top-0 grid size-11 cursor-pointer place-items-center overflow-hidden rounded-full bg-[#242626] text-white"
+            className="composer-action-button absolute left-0 top-0 grid size-11 cursor-pointer place-items-center overflow-hidden rounded-full bg-raised text-white"
             style={{ zIndex: 1 }}
             onClick={() => setIsDrawerOpen((open) => !open)}
           >
@@ -590,7 +615,7 @@ function Composer({
               style={{ top: -18, left: -17, width: 22, height: 24, borderRadius: 999 }}
             />
             <button type="button" aria-label="Attach file" aria-expanded={isAttachmentDrawerOpen} tabIndex={isDrawerReady ? 0 : -1} className="absolute z-20 grid size-6 cursor-pointer place-items-center bg-transparent" style={{ backgroundColor: "transparent" }} disabled={transferState !== "idle"} onClick={() => void selectAttachment()}>
-              <span aria-hidden="true" className="material-symbols-outlined !text-[24px]" style={{ color: "#8a8a92" }}>attach_file</span>
+              <PaperclipIcon aria-hidden className="text-secondary" size={24} />
             </button>
             <button
               type="button"
@@ -599,7 +624,7 @@ function Composer({
               className={`absolute z-10 grid h-6 cursor-pointer place-items-center bg-transparent ${isAttachmentDrawerOpen ? "pointer-events-auto" : "pointer-events-none"}`}
               style={{ top: -77, left: -10, width: 44, backgroundColor: "transparent", opacity: isAttachmentDrawerOpen ? 1 : 0, transform: `translateY(${isAttachmentDrawerOpen ? 0 : 8}px)`, transition: "transform 250ms ease-out, opacity 150ms ease-out" }}
             >
-              <span aria-hidden="true" className="material-symbols-outlined !text-[18px]" style={{ color: "#8a8a92" }}>person</span>
+              <UserIcon aria-hidden className="text-secondary" size={18} />
             </button>
             <button
               type="button"
@@ -610,7 +635,7 @@ function Composer({
               className={`absolute z-10 grid h-6 cursor-pointer place-items-center bg-transparent ${isAttachmentDrawerOpen ? "pointer-events-auto" : "pointer-events-none"}`}
               style={{ top: -45, left: -10, width: 44, backgroundColor: "transparent", opacity: isAttachmentDrawerOpen ? 1 : 0, transform: `translateY(${isAttachmentDrawerOpen ? 0 : 8}px)`, transition: "transform 250ms ease-out, opacity 150ms ease-out" }}
             >
-              <span aria-hidden="true" className="material-symbols-outlined !text-[18px]" style={{ color: "#8a8a92" }}>photo_camera</span>
+              <CameraIcon aria-hidden className="text-secondary" size={18} />
             </button>
           </div>
           <div
@@ -643,7 +668,7 @@ function Composer({
               style={{ top: -18, left: -15, width: 22, height: 24, borderRadius: 999 }}
             />
             <button type="button" aria-label="Add media" aria-expanded={isMediaDrawerOpen} tabIndex={isDrawerReady ? 0 : -1} className="absolute z-20 grid size-6 cursor-pointer place-items-center bg-transparent" style={{ backgroundColor: "transparent" }}>
-              <span aria-hidden="true" className="material-symbols-outlined !text-[24px]" style={{ color: "#8a8a92" }}>add_circle</span>
+              <PlusCircleIcon aria-hidden className="text-secondary" size={24} />
             </button>
             <button
               type="button"
@@ -665,7 +690,7 @@ function Composer({
               className={`absolute z-10 grid h-6 cursor-pointer place-items-center bg-transparent ${isMediaDrawerOpen ? "pointer-events-auto" : "pointer-events-none"}`}
               style={{ top: -45, left: -10, width: 44, backgroundColor: "transparent", opacity: isMediaDrawerOpen ? 1 : 0, transform: `translateY(${isMediaDrawerOpen ? 0 : 8}px)`, transition: "transform 250ms ease-out, opacity 150ms ease-out" }}
             >
-              <span aria-hidden="true" className="material-symbols-outlined !text-[18px]" style={{ color: "#8a8a92" }}>calendar_month</span>
+              <CalendarBlankIcon aria-hidden className="text-secondary" size={18} />
             </button>
           </div>
           <button
@@ -685,7 +710,7 @@ function Composer({
         <div className={`voice-recording-pill flex h-11 min-w-0 flex-1 items-center gap-2 rounded-full border-2 bg-[#202223] px-2 text-white sm:gap-3 ${paused ? "is-paused" : "is-recording"}`}>
           {paused ? (
             <button type="button" aria-label={isPlaying ? "Pause playback" : "Play recording"} className="grid size-8 shrink-0 place-items-center rounded-full bg-transparent" onClick={() => setIsPlaying((playing) => !playing)}>
-              <span aria-hidden="true" className="material-symbols-outlined">{isPlaying ? "pause" : "play_arrow"}</span>
+              {isPlaying ? <PauseIcon aria-hidden size={22} /> : <PlayIcon aria-hidden size={22} />}
             </button>
           ) : (
             <span className="grid size-8 shrink-0 place-items-center" aria-hidden="true">
@@ -711,7 +736,7 @@ function Composer({
               setIsPlaying(false);
             }}
           >
-            <span aria-hidden="true" className="material-symbols-outlined">{paused ? "radio_button_checked" : "pause"}</span>
+            {paused ? <RecordIcon aria-hidden size={22} /> : <PauseIcon aria-hidden size={22} />}
           </button>
           <button
             type="button"
@@ -727,7 +752,7 @@ function Composer({
             />
           </button>
           <button type="button" aria-label="Discard recording" className="voice-discard-button grid size-9 shrink-0 place-items-center overflow-hidden rounded-full bg-transparent" onClick={discardRecording}>
-            <span aria-hidden="true" className="material-symbols-outlined">delete</span>
+            <TrashIcon aria-hidden size={22} />
           </button>
         </div>
       ) : (
@@ -738,7 +763,7 @@ function Composer({
         type={canSubmit ? "submit" : "button"}
         disabled={!canUseWhatsApp || transferState !== "idle"}
         aria-label={isRecording ? "Send voice message" : canSubmit ? "Send message" : "Record voice message"}
-        className={`composer-action-button relative my-0.5 grid size-10 shrink-0 place-items-center overflow-hidden rounded-full transition-colors duration-200 ${isRecording || canSubmit ? "is-send" : "bg-[#242626] text-white"}`}
+        className={`composer-action-button relative my-0.5 grid size-10 shrink-0 place-items-center overflow-hidden rounded-full transition-colors duration-200 ${isRecording || canSubmit ? "is-send" : "bg-raised text-white"}`}
         onClick={!isRecording && !canSubmit ? () => {
           setRecordingSeconds(0);
           setRecordingState("recording");
@@ -781,17 +806,7 @@ export default function CurrentChat() {
       candidate && [candidate.id, candidate.phoneJid, candidate.lidJid]
         .some((alias) => alias && normalizeJid(alias) === normalizedJid)
     ) ?? getContact(jid);
-    const aliases = new Set(
-      [jid, mentionedContact?.id, mentionedContact?.phoneJid, mentionedContact?.lidJid]
-        .filter((alias): alias is string => Boolean(alias))
-        .map(normalizeJid)
-    );
-    const directChat = complete.find((chat) => !chat.group && [
-      chat.id,
-      ...(typeof chat.contactId === "string" ? [chat.contactId] : []),
-      ...(chat.participants ?? []).flatMap((participant) => [participant.id, participant.phoneJid, participant.lidJid]
-        .filter((alias): alias is string => Boolean(alias))),
-    ].some((alias) => aliases.has(normalizeJid(alias))));
+    const directChat = findDirectChat(complete, jid, mentionedContact);
     const targetJid = mentionedContact?.phoneJid || jid;
     const targetContact = mentionedContact ?? {
       id: targetJid,
@@ -813,15 +828,26 @@ export default function CurrentChat() {
     const closeChatOnEscape = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || document.querySelector('[role="menu"]:popover-open')) return;
       if (event.target instanceof Element && event.target.closest('[role="menu"], [role="dialog"], [aria-modal="true"]')) return;
+      if (infoOpen) {
+        event.preventDefault();
+        setInfoOpen(false);
+        return;
+      }
       loadCurrentChat({ chatId: null });
     };
     document.addEventListener("keydown", closeChatOnEscape);
     return () => document.removeEventListener("keydown", closeChatOnEscape);
-  }, [chatId, loadCurrentChat]);
+  }, [chatId, infoOpen, loadCurrentChat]);
   if (!chatId) {
     return (
-      <section className="flex h-full w-full items-center justify-center bg-[#1d1f1f] text-white">
-        Please select a chat to see messages
+      <section className="flex h-full w-full flex-col items-center justify-center gap-4 bg-rail px-6 text-center text-white">
+        <svg aria-hidden="true" className="mb-3 w-40 text-secondary" viewBox="0 0 160 106" fill="none" stroke="currentColor" strokeWidth="3" strokeLinejoin="round">
+          <rect x="22" y="8" width="116" height="80" rx="6" />
+          <path d="M9 88h142l-6 8H15z" />
+          <path className="text-accent" d="M61 65l3-10a19 19 0 1 1 7 8zM72 46l6 6 11-12" strokeLinecap="round" />
+        </svg>
+        <h1 className="text-[32px] font-light">WaTauri</h1>
+        <p className="text-sm text-secondary">Select a chat to start messaging</p>
       </section>
     );
   }
@@ -834,8 +860,8 @@ export default function CurrentChat() {
         infoOpen={infoOpen}
         onToggleInfo={() => setInfoOpen((open) => !open)}
       />}>
-      <div className="flex min-h-0 flex-1 overflow-hidden">
-        <div className="relative flex min-h-0 min-w-0 flex-1 flex-col items-center justify-end bg-[#161717] bg-[url('/background.webp')] bg-repeat bg-[length:594px_auto]">
+      <div className="@container relative flex min-h-0 flex-1 overflow-hidden">
+        <div className={`relative flex min-h-0 min-w-0 flex-1 flex-col items-center justify-end bg-panel bg-[url('/background.webp')] bg-repeat bg-[length:594px_auto] ${infoOpen ? "@max-[700px]:invisible" : ""}`}>
           <MessageActions key={chatId} chat={chatId} canSend={!cannotSend && canUseWhatsApp}>
             <MessageList
               key={`messages:${chatId}`}
@@ -860,7 +886,7 @@ export default function CurrentChat() {
             />
             {cannotSend ? (
               <div className="z-30 w-full px-4 pb-2 pt-2">
-                <p className="rounded-full bg-[#242626] px-4 py-3 text-center text-sm text-white/55" role="status">You don&apos;t have permission to send a message</p>
+                <p className="rounded-full bg-raised px-4 py-3 text-center text-sm text-white/55" role="status">You don&apos;t have permission to send a message</p>
               </div>
             ) : (
               <Composer

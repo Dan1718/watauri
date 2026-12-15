@@ -1,3 +1,4 @@
+import type { Chat } from "../context/chats-provider";
 import type { Contact } from "../context/contacts-provider";
 import { isPhonePlaceholder, normalizeJid, resolveContactDisplayName } from ".";
 
@@ -52,4 +53,28 @@ export function createContactLookup(contacts: Contact[]) {
     identities.set(key, identity);
   }
   return new Map([...aliases].map(([alias, index]) => [alias, identities.get(root(index))!]));
+}
+
+export function findDirectChat(chats: Chat[], jid: string, contact?: Contact) {
+  const aliases = new Set(
+    [jid, contact?.id, contact?.phoneJid, contact?.lidJid]
+      .filter((alias): alias is string => Boolean(alias))
+      .map(normalizeJid)
+  );
+  return chats.find((chat) => !chat.group && [
+    chat.id,
+    ...(typeof chat.contactId === "string" ? [chat.contactId] : []),
+    ...(chat.participants ?? []).flatMap((participant) => [participant.id, participant.phoneJid, participant.lidJid]
+      .filter((alias): alias is string => Boolean(alias))),
+  ].some((alias) => aliases.has(normalizeJid(alias))));
+}
+
+export function contactMatches(search: string) {
+  const query = search.trim().toLowerCase();
+  const digits = /^[+()\d.\s-]+$/.test(query) ? query.replace(/\D/g, "") : "";
+  return (contact: Contact) => contact.displayName.toLowerCase().includes(query) ||
+    Boolean(digits && [contact.phone, contact.phoneJid, contact.id].some(value => {
+      if (!value || (value.includes("@") && !value.endsWith("@s.whatsapp.net"))) return false;
+      return normalizeJid(value).replace(/\D/g, "").includes(digits);
+    }));
 }

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Contact } from "../context/contacts-provider";
-import { contactAliasKey, createContactLookup } from "./contact-lookup";
+import { contactAliasKey, contactMatches, createContactLookup } from "./contact-lookup";
 import { resolveMessageIdentity } from "./message-identity";
 
 function contact(fields: Partial<Contact> & Pick<Contact, "id">): Contact {
@@ -30,4 +30,12 @@ describe("contact identity lookup", () => {
     expect(resolveMessageIdentity("900002", [], getContact, true)).toEqual({ jid: "15550002@s.whatsapp.net", name: "Akshat" });
     expect(resolveMessageIdentity("999999", [], getContact, true)).toBeUndefined();
   });
+});
+
+test("new chat search matches names and formatted phone numbers without treating a LID as a phone", () => {
+  const person = contact({ id: "987654@lid", displayName: "Maya", phoneJid: "12125550001@s.whatsapp.net" });
+  expect(contactMatches(" MAY ")(person)).toBe(true);
+  expect(contactMatches("+1 (212) 555-0001")(person)).toBe(true);
+  expect(contactMatches("987654")(person)).toBe(false);
+  expect(contactMatches("unrelated 212")(person)).toBe(false);
 });

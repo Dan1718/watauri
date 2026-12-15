@@ -18,17 +18,17 @@ function SettingSwitch({ label, ariaLabel = label, description, icon, checked, d
   onCheckedChange: (checked: boolean) => void;
 }) {
   return (
-    <div className="flex w-full items-center gap-3 rounded-xl p-3 transition-colors hover:bg-white/10">
-      <span className="grid size-10 shrink-0 place-items-center rounded-full bg-white/10 text-white/70">{icon}</span>
+    <div className="flex w-full items-center gap-2 rounded-xl px-2 py-3 transition-colors hover:bg-white/10">
+      <span className="grid size-8 shrink-0 place-items-center rounded-full text-secondary">{icon}</span>
       <div className="min-w-0 flex-1">
         <p className="font-medium">{label}</p>
-        <p className="text-sm leading-5 text-white/55">{description}</p>
+        <p className="text-sm leading-5 text-secondary">{description}</p>
       </div>
       <Switch.Root
         checked={checked}
         disabled={disabled}
         aria-label={ariaLabel}
-        className="relative h-6 w-11 shrink-0 rounded-full border shadow-inner outline-none transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#21c063] disabled:opacity-50"
+        className="relative h-6 w-11 shrink-0 rounded-full border shadow-inner outline-none transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-50"
         onCheckedChange={onCheckedChange}
         style={{
           backgroundColor: checked ? "#21c063" : "#4a4d4c",
@@ -37,7 +37,7 @@ function SettingSwitch({ label, ariaLabel = label, description, icon, checked, d
       >
         <Switch.Thumb
           className="block size-5 rounded-full bg-white shadow-md transition-transform duration-200 will-change-transform"
-          style={{ transform: `translateX(${checked ? 22 : 2}px)` }}
+          style={{ transform: `translateX(${checked ? 21 : 1}px)` }}
         />
       </Switch.Root>
     </div>
@@ -77,10 +77,10 @@ export default function Settings() {
   };
 
   return (
-    <section className="flex h-full w-full flex-col gap-6 p-4 text-white">
-      <h1 className="text-2xl font-semibold">Settings</h1>
+    <section className="flex h-full w-full flex-col gap-5 overflow-y-auto px-3 py-4 text-white">
+      <h1 className="px-2 text-xl font-semibold">Settings</h1>
       <div>
-        <p className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-[#21c063]">Notifications</p>
+        <p className="mb-2 px-3 text-sm font-medium text-accent">Notifications</p>
         <SettingSwitch
           label="Desktop notifications"
           description="Get notified about new messages when WaTauri is unfocused or running in the tray."
@@ -104,7 +104,7 @@ export default function Settings() {
         {notificationError && <p role="alert" className="px-3 text-sm text-red-300">{notificationError}</p>}
       </div>
       <div>
-        <p className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-[#21c063]">Privacy</p>
+        <p className="mb-2 px-3 text-sm font-medium text-accent">Privacy</p>
         <SettingSwitch
           label="Read receipts"
           ariaLabel="Send read receipts"

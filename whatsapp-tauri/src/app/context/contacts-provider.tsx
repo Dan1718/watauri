@@ -9,7 +9,7 @@ import {
 import { BackendUser, listBackendContacts } from "../backend";
 import { getDisplayNameFromJid, resolveContactDisplayName } from "../utils";
 import { useRealtime } from "./realtime-provider";
-import { contactAliasKey, createContactLookup } from "../utils/contact-lookup";
+import { contactAliasKey, contactMatches, createContactLookup } from "../utils/contact-lookup";
 
 export type Contact = {
   id: string;
@@ -125,12 +125,10 @@ export default function ContactsProvider({ children }: PropsWithChildren) {
     () => createContactLookup(contacts.contacts),
     [contacts.contacts]
   );
-  const filteredContacts = useMemo(() => {
-    const normalizedSearch = contacts.search.toLowerCase();
-    return contacts.contacts.filter((contact) =>
-      contact.displayName.toLowerCase().includes(normalizedSearch)
-    );
-  }, [contacts.contacts, contacts.search]);
+  const filteredContacts = useMemo(
+    () => contacts.contacts.filter(contactMatches(contacts.search)),
+    [contacts.contacts, contacts.search],
+  );
   const dictionary = useMemo(
     () => generateDictionary(filteredContacts),
     [filteredContacts]

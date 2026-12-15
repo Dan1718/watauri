@@ -299,7 +299,7 @@ Unknown chat IDs currently return an empty message page (`200`), not `404`.
 
 ### `GET /api/chats/:id/pins` and `POST /api/chats/:id/pins`
 
-GET returns up to three active pins in descending change order. Each includes the message preview fields and `expires` in Unix milliseconds. Expired pins disappear from results. Unpin timestamps prevent older history events from restoring removed pins.
+GET returns up to three active pins in descending change order. Each includes the message preview fields, ordered `mentionedJids` from the original message (an empty array when absent), and `expires` in Unix milliseconds. Expired pins disappear from results. Unpin timestamps prevent older history events from restoring removed pins.
 
 POST accepts `{"id":"msg-789","seconds":604800}`. Durations are 86400, 604800 or 2592000 seconds. Use 0 to unpin. Changes apply to everyone. The backend checks membership and admin restrictions in groups, sends a native pin event and saves the change after acknowledgement. A fourth pin returns HTTP 409. A live pin change publishes a chat invalidation and does not create an unread message.
 

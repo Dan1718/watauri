@@ -3,7 +3,33 @@ import { Contact } from "@/app/context/contacts-provider";
 import { CurrentChatContactsGroup } from "@/app/context/current-chat-provider";
 import { useChats } from "@/app/hooks/use-chats";
 import { getDisplayNameFromJid, resolveContactDisplayName } from "@/app/utils";
-import { XIcon } from "@phosphor-icons/react";
+import {
+  XIcon,
+  ArchiveBoxIcon,
+  ArrowLeftIcon,
+  ArrowUUpLeftIcon,
+  BellIcon,
+  BellSlashIcon,
+  CaretDownIcon,
+  CaretRightIcon,
+  CaretUpIcon,
+  CheckIcon,
+  ClockIcon,
+  DotsThreeIcon,
+  FileAudioIcon,
+  FileTextIcon,
+  FilmStripIcon,
+  ImageIcon,
+  LinkIcon,
+  MagnifyingGlassIcon,
+  ProhibitIcon,
+  PushPinIcon,
+  PushPinSlashIcon,
+  SignOutIcon,
+  TrashIcon,
+  UserPlusIcon,
+  UsersThreeIcon,
+} from "@phosphor-icons/react";
 import { useEffect, useState } from "react";
 import Profile from "../profile";
 
@@ -15,10 +41,6 @@ const mediaFilters = [
   ["link", "Links"],
   ["file", "Files"],
 ] as const;
-
-function Icon({ children }: { children: string }) {
-  return <span aria-hidden="true" className="material-symbols-outlined">{children}</span>;
-}
 
 function latestMessageTime(chat: Chat) {
   const timestamp = chat.messages.at(-1)?.timestamp;
@@ -44,7 +66,7 @@ function GroupRow({ chat }: { chat: Chat }) {
   return (
     <div className="flex items-center gap-3 px-1 py-2.5">
       <Profile size="11" url={chat.groupAvatar}>
-        {!chat.groupAvatar ? <div className="flex h-full w-full items-center justify-center bg-white/10"><Icon>group</Icon></div> : undefined}
+        {!chat.groupAvatar ? <div className="flex h-full w-full items-center justify-center bg-white/10"><UsersThreeIcon aria-hidden size={22} /></div> : undefined}
       </Profile>
       <span className="min-w-0 flex-1 truncate text-sm text-white/85">{chat.groupName ?? getDisplayNameFromJid(chat.id)}</span>
     </div>
@@ -149,21 +171,21 @@ export default function ChatInfoPanel({ chatId, contact, group, messages, userId
   );
 
   return (
-    <aside aria-label={group ? "Group info" : "Contact info"} className="relative flex h-full w-[min(366px,40%)] min-w-72 shrink-0 flex-col overflow-hidden border-l border-white/10 bg-[#161717] text-white [&_button]:cursor-pointer">
+    <aside aria-label={group ? "Group info" : "Contact info"} className="relative flex h-full w-[min(366px,40%)] @max-[700px]:absolute @max-[700px]:inset-0 @max-[700px]:w-full min-w-72 shrink-0 flex-col overflow-hidden border-l border-white/10 bg-panel text-white [&_button]:cursor-pointer">
       <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-8">
         <section className="relative flex flex-col items-center pb-3 pt-8 text-center">
           {group ? <button className="green-action absolute right-0 top-5 rounded px-1 text-sm font-medium text-emerald-400 focus-visible:outline-2 focus-visible:outline-emerald-400" type="button">Edit</button> : null}
           <div className="relative mb-4 flex w-full justify-center" style={{ paddingBottom: 24 }}>
             <div className="rounded-full ring-1 ring-white/10">
               <Profile size="24" url={group?.avatar || contact?.contactAvatar}>
-                {group && !group.avatar ? <div className="flex h-full w-full items-center justify-center bg-white/15"><Icon>group</Icon></div> : undefined}
+                {group && !group.avatar ? <div className="flex h-full w-full items-center justify-center bg-white/15"><UsersThreeIcon aria-hidden size={22} /></div> : undefined}
               </Profile>
             </div>
             <button aria-label={muted ? "Unmute chat" : "Mute chat"} aria-pressed={muted} className={`${actionClass(muted)} absolute`} disabled={!chat || savingMute} onClick={() => void toggleMute()} style={{ bottom: 0, left: 0 }} type="button">
-              <Icon>{muted ? "notifications_off" : "notifications"}</Icon>
+              {muted ? <BellSlashIcon aria-hidden size={22} /> : <BellIcon aria-hidden size={22} />}
             </button>
             <button aria-label={pinned ? "Unpin chat" : "Pin chat"} aria-pressed={pinned} className={`${actionClass(pinned)} absolute`} onClick={() => setPinned((value) => !value)} style={{ bottom: 0, right: 0 }} type="button">
-              <Icon>{pinned ? "keep_off" : "push_pin"}</Icon>
+              {pinned ? <PushPinSlashIcon aria-hidden size={22} /> : <PushPinIcon aria-hidden size={22} />}
             </button>
           </div>
           {muteError && <p role="alert" className="text-sm text-red-300">Could not update chat mute.</p>}
@@ -179,12 +201,12 @@ export default function ChatInfoPanel({ chatId, contact, group, messages, userId
               </div>
               <div className="overflow-hidden rounded-xl border border-white/10 bg-white/3">
                 <div className="flex items-center gap-2 px-3 py-2.5 text-white/50 focus-within:text-emerald-400">
-                  <Icon>search</Icon>
+                  <MagnifyingGlassIcon aria-hidden size={22} />
                   <input aria-label="Search group members" className="min-w-0 flex-1 bg-transparent text-sm text-white outline-none placeholder:text-white/40 [&::-webkit-search-cancel-button]:hidden" onChange={(event) => setMemberSearch(event.target.value)} placeholder={`Search ${members.length} group members`} type="search" value={memberSearch} />
                   {memberSearch ? <button aria-label="Clear search" className="flex rounded-full p-1 text-white/80" onClick={() => setMemberSearch("")} type="button"><XIcon className="size-4" weight="bold" /></button> : null}
                 </div>
                 <div className="px-2">
-                  <button className="flex w-full items-center gap-3 rounded-lg px-2 py-2 text-left text-sm font-medium text-emerald-400 transition-colors hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-emerald-400" type="button"><span className="grid size-8 place-items-center rounded-full bg-emerald-400/15"><Icon>group_add</Icon></span>Add members</button>
+                  <button className="flex w-full items-center gap-3 rounded-lg px-2 py-2 text-left text-sm font-medium text-emerald-400 transition-colors hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-emerald-400" type="button"><span className="grid size-8 place-items-center rounded-full bg-emerald-400/15"><UserPlusIcon aria-hidden size={22} /></span>Add members</button>
                 </div>
                 <div className="px-2 pb-2">
                   {visibleMembers.map(({ contact: member, id, isSelf, name, role }) => (
@@ -201,7 +223,7 @@ export default function ChatInfoPanel({ chatId, contact, group, messages, userId
                     </div>
                   ))}
                   {visibleMembers.length === 0 ? <p className="py-5 text-center text-sm text-white/35">{memberSearch ? "No members found" : "No member data available"}</p> : null}
-                  {matchingMembers.length > 5 && !showAllMembers ? <button className="green-action flex w-full items-center justify-center gap-1 rounded-lg py-2.5 text-sm font-medium text-emerald-400 focus-visible:outline-2 focus-visible:outline-emerald-400" onClick={() => setShowAllMembers(true)} type="button">Show all <Icon>expand_more</Icon></button> : null}
+                  {matchingMembers.length > 5 && !showAllMembers ? <button className="green-action flex w-full items-center justify-center gap-1 rounded-lg py-2.5 text-sm font-medium text-emerald-400 focus-visible:outline-2 focus-visible:outline-emerald-400" onClick={() => setShowAllMembers(true)} type="button">Show all <CaretDownIcon aria-hidden size={22} /></button> : null}
                 </div>
               </div>
             </section>
@@ -238,9 +260,11 @@ export default function ChatInfoPanel({ chatId, contact, group, messages, userId
                 <div className="grid grid-cols-2 gap-2">
                   {visibleMedia.map((message) => {
                     const type = message.mediaType || "link";
+                    const MediaIcon = type === "image" ? ImageIcon : type === "video" ? FilmStripIcon
+                      : type === "audio" ? FileAudioIcon : type === "document" ? FileTextIcon : LinkIcon;
                     return (
                       <div className="flex aspect-[4/3] min-w-0 flex-col items-center justify-center gap-2 rounded-xl border border-white/8 bg-[#1d1e1e] p-3 text-center text-white/55" key={message.id}>
-                        <Icon>{type === "image" ? "image" : type === "video" ? "movie" : type === "audio" ? "audio_file" : type === "document" ? "description" : "link"}</Icon>
+                        <MediaIcon aria-hidden size={22} />
                         <span className="max-w-full truncate text-xs capitalize">{type}</span>
                       </div>
                     );
@@ -257,13 +281,13 @@ export default function ChatInfoPanel({ chatId, contact, group, messages, userId
           <label className="mb-2 block text-sm font-medium text-white/70">Disappearing messages</label>
           <div className="relative">
             <button aria-expanded={durationOpen} className="flex w-full items-center justify-between rounded-xl border border-white/10 bg-[#1d1e1e] px-4 py-3 text-left text-sm focus-visible:outline-2 focus-visible:outline-emerald-400" onClick={() => setDurationOpen((value) => !value)} style={durationOpen ? { borderBottomLeftRadius: 0, borderBottomRightRadius: 0, borderBottomWidth: 0 } : undefined} type="button">
-              {duration}<Icon>{durationOpen ? "expand_less" : "expand_more"}</Icon>
+              {duration}{durationOpen ? <CaretUpIcon aria-hidden size={22} /> : <CaretDownIcon aria-hidden size={22} />}
             </button>
             {durationOpen ? (
               <div className="overflow-hidden border border-white/10 bg-[#1d1e1e] py-1 shadow-2xl" role="menu" style={{ borderRadius: "0 0 0.75rem 0.75rem", borderTopWidth: 0, left: 0, position: "absolute", right: 0, top: "100%", zIndex: 30 }}>
                 {durations.map((option) => (
                   <button aria-checked={duration === option} className="flex w-full items-center justify-between px-4 py-2.5 text-left text-sm text-white/80 hover:bg-white/8 focus:bg-white/8 focus:outline-none" key={option} onClick={() => { setDuration(option); setDurationOpen(false); }} role="menuitemradio" type="button">
-                    {option}{duration === option ? <Icon>check</Icon> : null}
+                    {option}{duration === option ? <CheckIcon aria-hidden size={22} /> : null}
                   </button>
                 ))}
               </div>
@@ -291,29 +315,29 @@ export default function ChatInfoPanel({ chatId, contact, group, messages, userId
             </div>
             {commonGroups.length > 5 ? (
               <button className="flex w-full items-center justify-between rounded-lg px-1 py-2 text-sm text-white/70 hover:bg-white/5 hover:text-white focus-visible:outline-2 focus-visible:outline-emerald-400" onClick={openCommonGroups} type="button">
-                <span>Show more</span><Icon>chevron_right</Icon>
+                <span>Show more</span><CaretRightIcon aria-hidden size={22} />
               </button>
             ) : null}
           </section>
         ) : null}
       </div>
 
-      <nav aria-label="Chat actions" className="relative grid shrink-0 grid-cols-4 bg-[#161717] px-2 py-2">
+      <nav aria-label="Chat actions" className="relative grid shrink-0 grid-cols-4 bg-panel px-2 py-2">
         <button aria-pressed={archived} className={`flex min-w-0 flex-col items-center gap-1 rounded-lg py-2 text-[11px] hover:bg-white/8 focus-visible:outline-2 focus-visible:outline-emerald-400 ${archived ? "text-emerald-400" : "text-white/60 hover:text-white"}`} onClick={() => setChatArchived(chatId, !archived)} type="button">
-          <Icon>{archived ? "unarchive" : "archive"}</Icon><span className="truncate">{archived ? "Unarchive" : "Archive"}</span>
+          {archived ? <ArrowUUpLeftIcon aria-hidden size={22} /> : <ArchiveBoxIcon aria-hidden size={22} />}<span className="truncate">{archived ? "Unarchive" : "Archive"}</span>
         </button>
-        {[{ icon: "schedule", label: "Remind me" }, { icon: "search", label: "Search" }].map((action) => (
+        {[{ icon: ClockIcon, label: "Remind me" }, { icon: MagnifyingGlassIcon, label: "Search" }].map((action) => (
           <button className="flex min-w-0 flex-col items-center gap-1 rounded-lg py-2 text-[11px] text-white/60 hover:bg-white/8 hover:text-white focus-visible:outline-2 focus-visible:outline-emerald-400" key={action.label} type="button">
-            <Icon>{action.icon}</Icon><span className="truncate">{action.label}</span>
+            <action.icon aria-hidden size={22} /><span className="truncate">{action.label}</span>
           </button>
         ))}
         <button aria-expanded={overflowOpen} aria-label="More chat actions" className="flex flex-col items-center gap-1 rounded-lg py-2 text-[11px] text-white/60 hover:bg-white/8 hover:text-white focus-visible:outline-2 focus-visible:outline-emerald-400" onClick={() => setOverflowOpen((value) => !value)} type="button">
-          <Icon>more_horiz</Icon><span>More</span>
+          <DotsThreeIcon aria-hidden size={22} /><span>More</span>
         </button>
         {overflowOpen ? (
           <div className="absolute bottom-[68px] right-3 w-48 overflow-hidden rounded-xl border border-white/10 bg-[#1d1e1e] py-1 shadow-2xl">
-            {(group ? [["logout", "Exit group"], ["delete", "Delete group"]] : [["block", "Block contact"], ["delete", "Delete chat"]]).map(([icon, label]) => (
-              <button className="flex w-full items-center gap-3 px-4 py-3 text-left text-sm text-[#ff8a8a]" key={label} type="button"><Icon>{icon}</Icon>{label}</button>
+            {(group ? [{ Icon: SignOutIcon, label: "Exit group" }, { Icon: TrashIcon, label: "Delete group" }] : [{ Icon: ProhibitIcon, label: "Block contact" }, { Icon: TrashIcon, label: "Delete chat" }]).map(({ Icon, label }) => (
+              <button className="flex w-full items-center gap-3 px-4 py-3 text-left text-sm text-[#ff8a8a]" key={label} type="button"><Icon aria-hidden size={22} />{label}</button>
             ))}
           </div>
         ) : null}
@@ -322,16 +346,16 @@ export default function ChatInfoPanel({ chatId, contact, group, messages, userId
       <section
         aria-hidden={!commonGroupsOpen}
         aria-label="Groups in common"
-        className={`absolute inset-0 z-40 flex flex-col bg-[#161717] transition-transform duration-300 ease-out motion-reduce:transition-none ${commonGroupsOpen ? "translate-x-0" : "translate-x-full pointer-events-none"}`}
+        className={`absolute inset-0 z-40 flex flex-col bg-panel transition-transform duration-300 ease-out motion-reduce:transition-none ${commonGroupsOpen ? "translate-x-0" : "translate-x-full pointer-events-none"}`}
         inert={!commonGroupsOpen}
       >
         <header className="flex shrink-0 items-center gap-3 border-b border-white/10 px-4 py-4">
-          <button aria-label="Back to contact info" className="flex size-9 items-center justify-center rounded-full text-white/75 hover:bg-white/10 hover:text-white focus-visible:outline-2 focus-visible:outline-emerald-400" onClick={() => setCommonGroupsOpen(false)} type="button"><Icon>arrow_back</Icon></button>
+          <button aria-label="Back to contact info" className="flex size-9 items-center justify-center rounded-full text-white/75 hover:bg-white/10 hover:text-white focus-visible:outline-2 focus-visible:outline-emerald-400" onClick={() => setCommonGroupsOpen(false)} type="button"><ArrowLeftIcon aria-hidden size={22} /></button>
           <h2 className="text-base font-semibold">Groups in common</h2>
         </header>
         <div className="shrink-0 px-4 pb-3 pt-4">
           <label className="flex items-center gap-2 rounded-full bg-white/10 px-4 py-2.5 text-white/50 focus-within:ring-1 focus-within:ring-emerald-400/70">
-            <Icon>search</Icon>
+            <MagnifyingGlassIcon aria-hidden size={22} />
             <input aria-label="Search groups in common" className="min-w-0 flex-1 bg-transparent text-sm text-white outline-none placeholder:text-white/40" onChange={(event) => setCommonGroupSearch(event.target.value)} placeholder="Search groups" type="search" value={commonGroupSearch} />
           </label>
         </div>

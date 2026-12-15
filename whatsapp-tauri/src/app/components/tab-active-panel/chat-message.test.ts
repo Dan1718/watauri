@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { getMessageHref, splitMessageContent, splitMessageText } from "./chat-message";
+import { getMessageHref, splitMessageContent, splitMessageText } from "./message-text";
 
 describe("splitMessageText", () => {
   test("separates web URLs from message text without trailing punctuation", () => {

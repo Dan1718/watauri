@@ -122,12 +122,7 @@ export default function ChatInfoPanel({ chatId, contact, group, messages, userId
       id,
       isSelf: id === userId || contact?.id === userId,
       role: contact?.rank === 2 ? "Superadmin" : contact?.rank === 1 ? "Admin" : undefined,
-      name: resolveContactDisplayName({
-        name: contact?.name,
-        pushName: contact?.pushName,
-        phoneNumber: contact?.phone,
-        jid: id,
-      }),
+      name: contact?.displayName ?? resolveContactDisplayName({ jid: id }),
     }))
     .sort((a, b) => Number(Boolean(b.contact?.isSaved)) - Number(Boolean(a.contact?.isSaved)) ||
       Number(b.isSelf) - Number(a.isSelf) ||

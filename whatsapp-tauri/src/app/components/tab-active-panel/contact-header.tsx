@@ -62,12 +62,7 @@ export default function ContactHeader({ infoOpen, onToggleInfo, onSelectMedia }:
 
   if (group) {
     const members = Object.entries(group.contacts).map(([jid, member]) =>
-      resolveContactDisplayName({
-        name: member?.name,
-        pushName: member?.pushName,
-        phoneNumber: member?.phone,
-        jid,
-      })
+      member?.displayName ?? resolveContactDisplayName({ jid })
     ).join(", ");
     return (
       <div className="h-auto w-full flex gap-4 justify-between items-center bg-panel shrink-0 py-2.5 px-4">

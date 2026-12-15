@@ -27,7 +27,13 @@ export const changePin = (chat: string, id: string, seconds: number) =>
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id, seconds }),
   });
 
+export const sendReaction = (chat: string, id: string, emoji: string) =>
+  attachmentRequest<boolean>(`/api/chats/${encodeURIComponent(chat)}/reactions`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id, emoji }),
+  });
+
 export type BackendMessage = {
+  ownReaction?: string;
   quote?: Quote;
   id: string;
   clientSendId?: string;

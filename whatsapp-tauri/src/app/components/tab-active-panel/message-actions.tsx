@@ -1,7 +1,8 @@
-import { ArrowBendUpLeftIcon, ArrowRightIcon, CopyIcon, CaretDownIcon } from "@phosphor-icons/react";
+import { EmojiPicker } from "./composer-input";
+import { PlusIcon, SmileyIcon, ArrowBendUpLeftIcon, ArrowRightIcon, CopyIcon, CaretDownIcon } from "@phosphor-icons/react";
 import PinIcon from "./pin-icon";
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
-import { changePin, getPins, type Pin, type Quote } from "../../backend";
+import { sendReaction, changePin, getPins, type Pin, type Quote } from "../../backend";
 import type { Message } from "../../context/chats-provider";
 import { useRealtime } from "../../context/realtime-provider";
 import { useCurrentChat } from "../../hooks/use-current-chat";
@@ -27,6 +28,8 @@ export function getContactColor(contactId: string) {
 }
 
 type Actions = {
+  react: (message: Message, emoji: string) => void;
+  pickReaction: (message: Message) => void;
   reply: (message: Message) => void;
   clear: () => void;
   quote?: Quote;
@@ -73,6 +76,25 @@ function PinnedText({ pin }: { pin: Pin }) {
 export function MessageActions({ chat, canSend, children }: { chat: string; canSend: boolean; children: ReactNode }) {
   const { subscribe } = useRealtime();
   const { messages, loadTarget } = useCurrentChat();
+  const [reactionTarget, pickReaction] = useState<Message>();
+  const picker = useRef<HTMLDialogElement>(null);
+  const sending = useRef(new Set<string>());
+  useEffect(() => {
+    if (reactionTarget) picker.current?.showModal();
+  }, [reactionTarget]);
+
+  async function react(message: Message, emoji: string) {
+    if (!canSend || sending.current.has(message.id)) return;
+    sending.current.add(message.id);
+    try {
+      await sendReaction(chat, message.id, message.reactions?.[0]?.emoji === emoji ? "" : emoji);
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "Could not send reaction");
+    } finally {
+      sending.current.delete(message.id);
+    }
+  }
+
   const [quote, setQuote] = useState<Quote>();
   const [target, setTarget] = useState<{id: string}>();
   const [pins, setPins] = useState<Pin[]>([]);
@@ -145,7 +167,7 @@ export function MessageActions({ chat, canSend, children }: { chat: string; canS
   }
   const current = pins.length ? pins[index % pins.length] : undefined;
   return (
-    <ActionContext.Provider value={{ reply, quote, clear: () => setQuote(undefined), jump, target, pin, pins, canSend, notify }}>
+    <ActionContext.Provider value={{ react, pickReaction, reply, quote, clear: () => setQuote(undefined), jump, target, pin, pins, canSend, notify }}>
       {current && <div className="z-20 flex h-10 w-full shrink-0 items-center gap-3 bg-rail px-4 text-[13px] text-white shadow-sm">
         <button type="button" aria-label={`Pinned message ${index % pins.length + 1} of ${pins.length}. Go to message`}
           className="flex h-full min-w-0 flex-1 items-center gap-3 text-left" onClick={() => {
@@ -163,18 +185,28 @@ export function MessageActions({ chat, canSend, children }: { chat: string; canS
           onClick={() => setIndex((index + 1) % pins.length)}>{index % pins.length + 1}/{pins.length}</button>}
         {canSend && <button aria-label="Pinned message options" className="text-white/65"
           onClick={event => toggleMenu(pinMenu.current!, event.currentTarget)}><CaretDownIcon size={16} /></button>}
-        <div ref={pinMenu} popover="auto" role="menu" className={menuStyle} onClick={() => pinMenu.current?.hidePopover()}>
-          <button role="menuitem" onClick={() => jump(current.id)}><ArrowRightIcon size={20} className="text-white/75" />Go to message</button>
+        <div ref={pinMenu} popover="auto" role="menu" className={`${popoverStyle} ${panelStyle}`} onClick={() => pinMenu.current?.hidePopover()}>
+          <button role="menuitem" onClick={() => jump(current.id)}><ArrowRightIcon size={16} />Go to message</button>
           <button role="menuitem" onClick={() => pin(current.id, 0)}><PinIcon unpin />Unpin</button>
         </div>
       </div>}
       {notice && <div role="status" className="absolute top-16 z-40 rounded-lg bg-[#303537] px-4 py-2 text-sm text-white">{notice}</div>}
+      <dialog ref={picker} aria-label="Choose a reaction" onClose={() => pickReaction(undefined)}
+        className="m-auto w-[328px] max-w-[92vw] rounded-xl bg-rail backdrop:bg-black/40"
+        onClick={event => { if (event.target === event.currentTarget) picker.current?.close(); }}>
+        {reactionTarget && <EmojiPicker inline id="reaction-picker" onDismiss={() => picker.current?.close()}
+          onSelect={emoji => {
+            picker.current?.close();
+            void react(reactionTarget, emoji);
+          }} />}
+      </dialog>
       {children}
     </ActionContext.Provider>
   );
 }
 
-const menuStyle = "fixed inset-auto m-0 w-[180px] rounded-xl border border-white/5 bg-[#292b2b] p-1.5 text-sm text-white shadow-[0_4px_22px_#0006] [&>button]:flex [&>button]:w-full [&>button]:items-center [&>button]:gap-3 [&>button]:rounded-lg [&>button]:px-3 [&>button]:py-2.5 [&>button:hover]:bg-white/10 [&>button:focus-visible]:bg-white/10";
+const popoverStyle = "fixed inset-auto m-0 max-h-[calc(100dvh-16px)] max-w-[calc(100vw-16px)] overflow-y-auto border-0 bg-transparent p-0 text-white";
+const panelStyle = "w-[232px] max-w-[calc(100vw-16px)] rounded-2xl border border-white/10 bg-rail p-1 text-sm text-white shadow-lg [&>button]:flex [&>button]:w-full [&>button]:items-center [&>button]:gap-3 [&>button]:rounded-lg [&>button]:px-3 [&>button]:py-2 [&>button>svg]:size-4 [&>button:hover]:bg-white/10 [&>button:focus-visible]:bg-white/10";
 
 function toggleMenu(menu: HTMLDivElement, trigger: HTMLButtonElement) {
   if (menu.matches(":popover-open")) return menu.hidePopover();
@@ -183,8 +215,40 @@ function toggleMenu(menu: HTMLDivElement, trigger: HTMLButtonElement) {
   const left = box.left + menu.offsetWidth < window.innerWidth - 8 ? box.left : box.right - menu.offsetWidth;
   const top = box.bottom + menu.offsetHeight < window.innerHeight - 8 ? box.bottom : box.top - menu.offsetHeight;
   menu.style.left = Math.max(8, left) + "px";
-  menu.style.top = Math.max(8, top) + "px";
+  menu.style.top = Math.max(8, Math.min(top, window.innerHeight - menu.offsetHeight - 8)) + "px";
   menu.querySelector("button")?.focus({ preventScroll: true });
+}
+
+function ReactionBar({ message }: { message: Message }) {
+  const actions = useActions();
+  if (!actions?.canSend) return null;
+  return (
+    <div className="flex w-[246px] max-w-[calc(100vw-16px)] items-center justify-between rounded-full border border-white/10 bg-rail p-1 text-[19px] [&>button]:grid [&>button]:size-8 [&>button]:place-items-center [&>button]:rounded-full">
+      {["👍", "❤️", "😂", "😮", "😢", "🙏"].map(emoji => (
+        <button type="button" role="menuitem" key={emoji}
+          className={message.reactions?.[0]?.emoji === emoji ? "bg-selected" : ""}
+          onClick={() => actions.react(message, emoji)}>{emoji}</button>
+      ))}
+      <button type="button" role="menuitem" aria-label="More reactions" onClick={() => actions.pickReaction(message)}>
+        <PlusIcon size={18} />
+      </button>
+    </div>
+  );
+}
+
+export function Reaction({ message }: { message: Message }) {
+  const actions = useActions();
+  const menu = useRef<HTMLDivElement>(null);
+  if (!actions?.canSend || message.pending || message.sent === false) return null;
+  return (
+    <div className="opacity-0 transition-opacity group-hover/message:opacity-100 focus-within:opacity-100">
+      <button type="button" aria-label="React" aria-haspopup="menu" className="flex rounded-full text-white/40"
+        onClick={event => toggleMenu(menu.current!, event.currentTarget)}><SmileyIcon size={20} /></button>
+      <div ref={menu} popover="auto" role="menu" className={popoverStyle} onClick={() => menu.current?.hidePopover()}>
+        <ReactionBar message={message} />
+      </div>
+    </div>
+  );
 }
 
 export function MessageMenu({ message }: { message: Message }) {
@@ -196,21 +260,25 @@ export function MessageMenu({ message }: { message: Message }) {
   return (
     <div className="absolute right-0 top-0 z-10">
       <button type="button" aria-label="Message actions" aria-haspopup="menu"
-        className="pointer-events-none flex h-8 w-11 justify-end rounded-tr-lg pr-1 pt-0.5 text-white/70 opacity-0 transition-opacity group-hover/bubble:pointer-events-auto group-hover/bubble:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100"
+        className="pointer-events-none flex h-8 w-11 bg-transparent hover:bg-transparent justify-end rounded-tr-lg pr-1 pt-0.5 text-white/70 opacity-0 transition-opacity group-hover/bubble:pointer-events-auto group-hover/bubble:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100"
         onClick={event => toggleMenu(menu.current!, event.currentTarget)}><CaretDownIcon size={16} /></button>
-      <div ref={menu} popover="auto" role="menu" className={menuStyle}
+      <div ref={menu} popover="auto" role="menu" className={popoverStyle}
         onClick={() => { if (menu.current?.matches(":popover-open")) menu.current.hidePopover(); }}>
-        {actions.canSend && <button role="menuitem" onClick={() => actions.reply(message)}><ArrowBendUpLeftIcon size={20} className="text-white/75" />Reply</button>}
-        {message.message && <button role="menuitem" onClick={async () => {
-          try { await navigator.clipboard.writeText(message.message); } catch { actions.notify("Could not copy message"); }
-        }}><CopyIcon size={20} className="text-white/75" />Copy</button>}
-        {actions.canSend && <button role="menuitem" onClick={() => {
-          if (pinned) actions.pin(message.id, 0);
-          else {
-            dialog.current?.querySelector("form")?.reset();
-            dialog.current?.showModal();
-          }
-        }}><PinIcon unpin={pinned} />{pinned ? "Unpin" : "Pin"}</button>}
+        <ReactionBar message={message} />
+        <div className={`mx-auto ${panelStyle} ${actions.canSend ? "mt-1" : ""}`}>
+          {actions.canSend && <button role="menuitem" onClick={() => actions.reply(message)}><ArrowBendUpLeftIcon size={16} />Reply</button>}
+          {message.message && <button role="menuitem" onClick={async () => {
+            try { await navigator.clipboard.writeText(message.message); } catch { actions.notify("Could not copy message"); }
+          }}><CopyIcon size={16} />Copy</button>}
+          {actions.canSend && <button role="menuitem" onClick={() => actions.pickReaction(message)}><SmileyIcon size={16} />React</button>}
+          {actions.canSend && <button role="menuitem" onClick={() => {
+            if (pinned) actions.pin(message.id, 0);
+            else {
+              dialog.current?.querySelector("form")?.reset();
+              dialog.current?.showModal();
+            }
+          }}><PinIcon unpin={pinned} />{pinned ? "Unpin" : "Pin"}</button>}
+        </div>
       </div>
       <dialog ref={dialog} className="m-auto w-[365px] max-w-[92vw] rounded-2xl bg-raised p-6 text-white shadow-xl backdrop:bg-black/70">
         <form method="dialog" onSubmit={event => {

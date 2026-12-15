@@ -9,7 +9,8 @@ import { composerTheme, formatting, resetDraft, toggleStyle } from "./composer-e
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { emojiData, findEmojiByShortcode, getEmojiShortcode, searchEmojiShortcodes } from "./composer-emoji";
 
-function EmojiPicker({ id, onSelect, onDismiss }: {
+export function EmojiPicker({ id, onSelect, onDismiss, inline }: {
+  inline?: boolean;
   id: string;
   onSelect: (emoji: string) => void;
   onDismiss: () => void;
@@ -63,7 +64,7 @@ function EmojiPicker({ id, onSelect, onDismiss }: {
       id={id}
       role="dialog"
       aria-label="Emoji picker"
-      className="absolute left-0 bottom-full z-20 mb-2 w-[328px] max-w-[calc(100%+2.75rem)] rounded-xl bg-[#151617] shadow-xl"
+      className={inline ? "w-full" : "absolute left-0 bottom-full z-20 mb-2 w-[328px] max-w-[calc(100%+2.75rem)] rounded-xl bg-[#151617] shadow-xl"}
     >
       {failed ? <p role="status" className="p-3 text-sm text-white">Couldn’t load the emoji picker.</p> : null}
       <div ref={container} />

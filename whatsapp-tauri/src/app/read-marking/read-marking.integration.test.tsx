@@ -10,7 +10,7 @@ import { ProfileContext } from "../context/profile-provider";
 import { TabContext } from "../context/tab-provider";
 import { useCurrentChat } from "../hooks/use-current-chat";
 import { useViewportReadMarking, useViewportScrollerRef } from "../hooks/use-viewport-read-marking";
-import { markBackendChatRead } from "../backend";
+import { markBackendChatRead, sendReaction } from "../backend";
 import { isUnreadInbound } from "./read-batches";
 
 let root: Root;
@@ -443,4 +443,27 @@ test("jump to latest replaces the unread window without walking forward or marki
   expect(current.hasMoreMessages).toBe(true);
   expect(current.unreadAnchorMessageId).toBeNull();
   expect(requests).toEqual([]);
+});
+
+test("reaction requests and message pages preserve the selected emoji", async () => {
+  const base = globalThis.fetch;
+  const sent: unknown[] = [];
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const path = new URL(String(input)).pathname;
+    if (path === "/api/chats/a/reactions" && init?.method === "POST") {
+      sent.push(JSON.parse(String(init.body)));
+      return Response.json(true);
+    }
+    const response = await base(input, init);
+    if (path !== "/api/chats/a") return response;
+    const page = await response.json();
+    page.messages[0].ownReaction = "👩🏾‍💻";
+    return Response.json(page);
+  }) as typeof fetch;
+  await render(true);
+  await open("a");
+  expect(current.messages[0].reactions).toEqual([{ emoji: "👩🏾‍💻", count: 1 }]);
+  await sendReaction("a", "a-1", "❤️");
+  await sendReaction("a", "a-1", "");
+  expect(sent).toEqual([{ id: "a-1", emoji: "❤️" }, { id: "a-1", emoji: "" }]);
 });

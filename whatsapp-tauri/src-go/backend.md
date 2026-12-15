@@ -297,6 +297,12 @@ Unknown chat IDs currently return an empty message page (`200`), not `404`.
 
 ---
 
+### `POST /api/chats/:id/reactions`
+
+Send `{"id":"message-id","emoji":"👍"}` to add or replace your reaction in a direct or group chat. An empty emoji removes it. The backend resolves the original sender from that chat’s stored message and sends the reaction through WhatsApp. On acknowledgement it saves `messages.own_reaction`, advances the message revision, publishes a message update and returns `true`.
+
+Message pages include `ownReaction` when set. This records reactions sent through this installation. Incoming reactions and changes made on other devices are not synchronized.
+
 ### `GET /api/chats/:id/pins` and `POST /api/chats/:id/pins`
 
 GET returns up to three active pins in descending change order. Each includes the message preview fields, ordered `mentionedJids` from the original message (an empty array when absent), and `expires` in Unix milliseconds. Expired pins disappear from results. Unpin timestamps prevent older history events from restoring removed pins.

@@ -101,6 +101,9 @@ func traceRoute(path string) string {
 		return path
 	case strings.HasPrefix(path, "/api/chats/"):
 		suffix := strings.TrimPrefix(path, "/api/chats/")
+		if strings.HasSuffix(suffix, "/reactions") {
+			return "/api/chats/:id/reactions"
+		}
 		if strings.HasSuffix(suffix, "/pins") {
 			return "/api/chats/:id/pins"
 		}
@@ -184,6 +187,9 @@ func handleMessages(w http.ResponseWriter, r *http.Request) {
 	chatID := parts[0]
 	if len(parts) == 2 {
 		switch parts[1] {
+		case "reactions":
+			handleReaction(w, r, chatID)
+			return
 		case "pins":
 			handlePins(w, r, chatID)
 			return

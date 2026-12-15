@@ -75,7 +75,7 @@ export default function ChatMessage({
   const bubble = (
     <div
       onDoubleClick={event => {
-        if (!(event.target as Element).closest("button,a") && !message.pending) actions?.reply(message);
+        if (!(event.target as Element).closest("button,a,[data-message-text]") && !message.pending) actions?.reply(message);
       }}
       data-unread-message-id={isUnreadInbound(message) ? message.id : undefined}
       className={`group/bubble ${showSender ? "message-start" : ""} relative min-w-0 rounded-[8px] px-[9px] py-1.5 shadow-sm ${
@@ -96,7 +96,7 @@ export default function ChatMessage({
           filename={message.attachmentName} mediaType={message.mediaType} />
       ) : null}
       <div className="flow-root text-sm leading-5 text-white [overflow-wrap:anywhere]">
-        <span className="whitespace-pre-wrap">
+        <span data-message-text className="whitespace-pre-wrap">
           <MessageText value={message.message} mentionTargets={mentionTargets}
             resolveLegacyMention={resolveLegacyMention} onOpenMention={onOpenMention} />
         </span>

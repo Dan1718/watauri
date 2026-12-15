@@ -76,6 +76,7 @@ function toMessage(message: BackendMessage, fallbackContactId: string): Message 
     mediaType: message.mediaType,
     attachmentName: message.attachmentName,
     chatJid: message.chatJid,
+    reactions: message.ownReaction ? [{ emoji: message.ownReaction, count: 1 }] : undefined,
     quote: message.quote,
     mentionedJids: message.mentionedJids ?? [],
   };

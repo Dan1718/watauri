@@ -16,6 +16,7 @@ type User struct {
 }
 
 type Message struct {
+	OwnReaction    string   `json:"ownReaction,omitempty"`
 	Quote          *Quote   `json:"quote,omitempty"`
 	Unread         bool     `json:"unread"`
 	ID             string   `json:"id"`

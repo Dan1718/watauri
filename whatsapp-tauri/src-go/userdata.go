@@ -301,6 +301,9 @@ func (s *UserDataStore) migrate() error {
 	if err := addColumnIfMissing(tx, "messages", "mentioned_jids", "TEXT NOT NULL DEFAULT '[]'"); err != nil {
 		return err
 	}
+	if err := addColumnIfMissing(tx, "messages", "own_reaction", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
 	if err := addColumnIfMissing(tx, "messages", "quote", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
@@ -1575,7 +1578,7 @@ func (s *UserDataStore) GetMessagesContext(ctx context.Context, chatJID string, 
 	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(revision), 0) FROM messages WHERE chat_jid = ?`, chatJID).Scan(&latestRevision); err != nil {
 		return nil, false, 0, err
 	}
-	query := `SELECT id, sender_jid, text, timestamp, status, media_type, is_from_me, mentioned_jids, quote, revision, unread, attachment_name FROM messages WHERE chat_jid = ?`
+	query := `SELECT id, sender_jid, text, timestamp, status, media_type, is_from_me, mentioned_jids, quote, revision, unread, attachment_name, own_reaction FROM messages WHERE chat_jid = ?`
 	args := []any{chatJID}
 	orderBy := ` ORDER BY timestamp_epoch DESC, id DESC`
 	reverse := true
@@ -1613,7 +1616,7 @@ func (s *UserDataStore) GetMessagesContext(ctx context.Context, chatJID string, 
 		var mediaType, mentionedJIDs sql.NullString
 		var isFromMe int
 
-		if err := rows.Scan(&m.ID, &m.SenderID, &m.Text, &m.Timestamp, &m.Status, &mediaType, &isFromMe, &mentionedJIDs, &quote, &m.Revision, &m.Unread, &m.AttachmentName); err != nil {
+		if err := rows.Scan(&m.ID, &m.SenderID, &m.Text, &m.Timestamp, &m.Status, &mediaType, &isFromMe, &mentionedJIDs, &quote, &m.Revision, &m.Unread, &m.AttachmentName, &m.OwnReaction); err != nil {
 			log.Printf("[store] GetMessages(%s) row scan error: %v (%v)", chatJID, err, time.Since(start))
 			return nil, false, 0, err
 		}
@@ -2041,7 +2044,7 @@ func (s *UserDataStore) getMessagesBeforeAnchorContext(ctx context.Context, chat
 		return []Message{}, false, nil
 	}
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, sender_jid, text, timestamp, status, media_type, is_from_me, mentioned_jids, quote, revision, unread, attachment_name
+		SELECT id, sender_jid, text, timestamp, status, media_type, is_from_me, mentioned_jids, quote, revision, unread, attachment_name, own_reaction
 		FROM messages
 		WHERE chat_jid = ?
 		  AND (timestamp_epoch < ? OR (timestamp_epoch = ? AND id < ?))
@@ -2070,7 +2073,7 @@ func (s *UserDataStore) getMessagesFromAnchorContext(ctx context.Context, chatJI
 	}
 
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, sender_jid, text, timestamp, status, media_type, is_from_me, mentioned_jids, quote, revision, unread, attachment_name
+		SELECT id, sender_jid, text, timestamp, status, media_type, is_from_me, mentioned_jids, quote, revision, unread, attachment_name, own_reaction
 		FROM messages
 		WHERE chat_jid = ?
 		  AND (timestamp_epoch > ? OR (timestamp_epoch = ? AND id >= ?))
@@ -2112,7 +2115,7 @@ func scanMessageRows(rows *sql.Rows, chatJID string) ([]Message, error) {
 			&mentionedJIDs, &quote,
 			&message.Revision,
 			&message.Unread,
-			&message.AttachmentName,
+			&message.AttachmentName, &message.OwnReaction,
 		); err != nil {
 			return nil, err
 		}

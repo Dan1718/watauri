@@ -22,7 +22,7 @@ import { useContacts } from "@/app/hooks/use-contacts";
 import { isUnreadInbound } from "@/app/read-marking/read-batches";
 import { resolveMessageIdentity } from "@/app/utils/message-identity";
 import { normalizeJid, resolveContactDisplayName } from "@/app/utils";
-import Reaction from "../message/reaction";
+import { Reaction } from "./message-actions";
 import ChatInfoPanel from "./chat-info-panel";
 import ComposerInput from "./composer-input";
 import { MediaSelection } from "./media";
@@ -76,8 +76,6 @@ type MessageRowProps = {
   compact: boolean;
   isLast: boolean;
   blueTickEnabled: boolean;
-  reactionMenuOpen: boolean;
-  onToggleReactionMenu: (messageId: string) => void;
 };
 
 const MessageRow = memo(function MessageRow({
@@ -92,17 +90,24 @@ const MessageRow = memo(function MessageRow({
   compact,
   isLast,
   blueTickEnabled,
-  reactionMenuOpen,
-  onToggleReactionMenu,
 }: MessageRowProps) {
+  const actions = useActions();
   const hasReactions = Boolean(message.reactions?.length);
 
   return (
     <div
       data-message-row={message.id}
+      onDoubleClick={event => {
+        if (event.target !== event.currentTarget || !actions?.canSend) return;
+        const content = event.currentTarget.firstElementChild?.getBoundingClientRect();
+        if (!content) return;
+        if (message.isSentFromUser ? event.clientX < content.left : event.clientX > content.right) {
+          actions.reply(message);
+        }
+      }}
       className={`group/message flex w-full items-center ${
         message.isSentFromUser ? "justify-end" : "justify-start"
-      } px-[5%] ${isLast ? "pb-0" : compact && !hasReactions ? "pb-0.5" : "pb-3"}`}
+      } px-4 ${hasReactions ? "pb-5" : isLast ? "pb-0" : compact ? "pb-0.5" : "pb-3"}`}
     >
       <div
         className={`relative flex min-w-0 items-center gap-2 ${
@@ -110,12 +115,7 @@ const MessageRow = memo(function MessageRow({
         } ${message.isSentFromUser ? "justify-end" : "justify-start"}`}
       >
         {message.isSentFromUser ? (
-          <Reaction
-            isSentFromUser
-            isOpen={reactionMenuOpen}
-            messageId={message.id}
-            onToggle={onToggleReactionMenu}
-          />
+          <Reaction message={message} />
         ) : null}
         <ChatMessage
           message={message}
@@ -129,12 +129,7 @@ const MessageRow = memo(function MessageRow({
           blueTickEnabled={blueTickEnabled}
         />
         {!message.isSentFromUser ? (
-          <Reaction
-            isSentFromUser={false}
-            isOpen={reactionMenuOpen}
-            messageId={message.id}
-            onToggle={onToggleReactionMenu}
-          />
+          <Reaction message={message} />
         ) : null}
         {hasReactions ? (
           <MessageReactions
@@ -199,7 +194,6 @@ const MessageList = memo(function MessageList({
   );
   const scrollerRef = useRef<HTMLElement | null>(null);
   const handleScrollerRef = useViewportScrollerRef(setScroller, scrollerRef);
-  const [activeReactionId, setActiveReactionId] = useState<string | null>(null);
   const [isAtBottom, setIsAtBottom] = useState(true);
   const [isScrolling, setIsScrolling] = useState(false);
   const [visibleTimestamp, setVisibleTimestamp] = useState<Message["timestamp"] | null>(null);
@@ -318,9 +312,6 @@ const MessageList = memo(function MessageList({
   }, [canUseWhatsApp, chatId, hasNewerMessages, isAtBottom, isLoading, loadNewerMessages, markEntireChatRead,
     messages.length, openingPositioned, openingUnreadCount, unreadCount]);
 
-  const toggleReactionMenu = useCallback((messageId: string) => {
-    setActiveReactionId((current) => current === messageId ? null : messageId);
-  }, []);
 
   return (
     <div className="relative min-h-0 w-full flex-1">
@@ -406,8 +397,6 @@ const MessageList = memo(function MessageList({
                 compact={compact}
                 isLast={index === messages.length - 1}
                 blueTickEnabled={blueTickEnabled}
-                reactionMenuOpen={activeReactionId === message.id}
-                onToggleReactionMenu={toggleReactionMenu}
               />
             </>
           );

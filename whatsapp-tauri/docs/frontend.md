@@ -28,7 +28,8 @@ The [current chat](../src/app/components/tab-active-panel/current-chat.tsx) host
 
 Hover over a bubble or focus its action button with the keyboard. The chevron stays in the upper-right corner with a transparent background. The message remains at full contrast.
 
-- **Reply** or double-click the bubble to quote it. Cancel with the × button or Escape. If suggestions are open, dismiss those first. Switching chats clears the reply.
+- Choose **React** or **+** for the full emoji picker. The smiley and the message menu both offer six quick reactions. Selecting the same emoji again removes your reaction.
+- Choose **Reply** or double-click the empty space to the right of an incoming message or left of an outgoing one. Double-clicking message text selects a word. Cancel with the × button or Escape. If suggestions are open, dismiss those first. Switching chats clears the reply.
 - **Copy** copies the message text, including formatting markers.
 - **Pin** opens the duration picker for 24 hours, 7 days or 30 days. The default is 7 days. Use **Unpin** on a pinned message. The banner resolves mentions from the pin’s ordered mention IDs even when the original message is outside the loaded history. Click the banner to jump to the original or use the counter to cycle through pins.
 - Click a quote or pinned banner to jump to and highlight its original. If needed, the frontend requests a page around the message ID. A missing original leaves the stored quote readable.

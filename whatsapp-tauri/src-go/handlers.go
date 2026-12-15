@@ -440,12 +440,13 @@ func afterTimeMessageCursor(message Message) *string {
 
 func handleSendMessage(w http.ResponseWriter, r *http.Request, chatID string) {
 	var body struct {
-		ReplyID      string `json:"replyToId"`
-		MediaID      string `json:"mediaId"`
-		Text         string `json:"text"`
-		ClientSendID string `json:"clientSendId"`
+		MentionedJIDs []string `json:"mentionedJids"`
+		ReplyID       string   `json:"replyToId"`
+		MediaID       string   `json:"mediaId"`
+		Text          string   `json:"text"`
+		ClientSendID  string   `json:"clientSendId"`
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxMessageTextBytes+1024)
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&body); err != nil {
@@ -460,6 +461,10 @@ func handleSendMessage(w http.ResponseWriter, r *http.Request, chatID string) {
 		writeJSONError(w, "text must be between 1 and 4096 bytes", http.StatusBadRequest)
 		return
 	}
+	if len(body.MentionedJIDs) > 0 && !validMentions(chatID, body.Text, body.MentionedJIDs) {
+		writeJSONError(w, "mentions require ordered group member IDs matching the text", http.StatusBadRequest)
+		return
+	}
 	if len(body.ClientSendID) > 128 {
 		writeJSONError(w, "clientSendId must be at most 128 bytes", http.StatusBadRequest)
 		return
@@ -470,8 +475,8 @@ func handleSendMessage(w http.ResponseWriter, r *http.Request, chatID string) {
 	}
 	var message Message
 	var err error
-	if body.MediaID == "" && body.ReplyID != "" {
-		message, err = wa.sendOutgoing(r.Context(), chatID, body.Text, body.ClientSendID, nil, body.ReplyID)
+	if body.MediaID == "" && (body.ReplyID != "" || len(body.MentionedJIDs) > 0) {
+		message, err = wa.sendOutgoing(r.Context(), chatID, body.Text, body.ClientSendID, nil, body.ReplyID, body.MentionedJIDs...)
 	} else if body.MediaID == "" {
 		message, err = wa.SendText(r.Context(), chatID, body.Text, body.ClientSendID)
 	} else {
@@ -487,7 +492,7 @@ func handleSendMessage(w http.ResponseWriter, r *http.Request, chatID string) {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
 		defer cancel()
-		message, err = wa.sendOutgoing(ctx, chatID, body.Text, body.ClientSendID, attachment, body.ReplyID)
+		message, err = wa.sendOutgoing(ctx, chatID, body.Text, body.ClientSendID, attachment, body.ReplyID, body.MentionedJIDs...)
 	}
 	if err != nil {
 		log.Printf("[http] POST /api/chats/%s/send error: %v", chatID, err)

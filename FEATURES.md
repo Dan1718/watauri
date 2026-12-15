@@ -4,6 +4,8 @@ WhatsApp Tauri is a desktop-first, power-user WhatsApp client focused on better 
 
 This file tracks user-facing product features. For implementation details, architecture phases, and developer tasks, see [DEV_ROADMAP.md](./DEV_ROADMAP.md).
 
+See [Chat frontend flows](./whatsapp-tauri/docs/frontend.md) for composer, message menu and media selection behavior.
+
 ## Status Legend
 
 - `done`: implemented
@@ -29,11 +31,14 @@ This file tracks user-facing product features. For implementation details, archi
 | Communities | planned | Support WhatsApp community parent groups and related announcement/subgroup metadata |
 | Community subgroups | planned | Display linked community groups and parent/subgroup relationships when available |
 | Send text messages | done | Composer endpoint and whatsmeow send path |
+| Group mentions | done | Search group members with `@` in messages, replies and captions |
+| Message replies | done | Quote messages and jump to the original |
+| Inline formatting | done | Preview WhatsApp formatting in the composer |
 | Message pagination | done | Cursor pagination avoids loading entire chats at once |
 | Real-time updates | planned | Server-Sent Events for new messages, receipt changes, chat metadata updates, and sync progress |
 | Read receipts | done | Opening a chat can mark inbound messages read locally and send WhatsApp read receipts; endpoint supports a `sendReceipt` privacy flag |
 | Typing indicators | planned | Risky: protocol-sensitive behavior |
-| Attachments | planned | Media upload and download flow |
+| Attachments | done | Send and download supported attachments |
 
 ## Desktop Experience
 
@@ -43,7 +48,7 @@ This file tracks user-facing product features. For implementation details, archi
 | Keyboard shortcuts | planned | Faster desktop navigation |
 | Fast startup from local cache | planned | Load local data before remote sync |
 | Window/session restore | planned | Better desktop behavior across restarts |
-| Native file picker | planned | Attachment selection through Tauri |
+| Native file picker | done | Attachment selection through Tauri |
 | Better offline behavior | planned | App should remain useful from local data when disconnected |
 
 ## Organization
@@ -57,7 +62,7 @@ This file tracks user-facing product features. For implementation details, archi
 | Chat tags or labels | planned | Local organization layer |
 | Archive chats | planned | Archive and unarchive chats locally and eventually sync protocol state |
 | Pinned chats | planned | Keep important chats at the top of the chat list |
-| Pinned messages | planned | Pin important messages inside a chat |
+| Pinned messages | done | Pin up to three messages per chat and choose expiry |
 | Favourite chats | planned | Mark important chats for quick access and filtering |
 | Favourite contacts | planned | Mark contacts for quick access and filtering |
 | Starred messages | planned | Mark important messages and expose starred-message views |
@@ -78,9 +83,9 @@ This file tracks user-facing product features. For implementation details, archi
 | Feature | Status | Notes |
 | ------- | ------ | ----- |
 | Multi-select messages | planned | Select many messages at once |
-| Multi-select media | planned | Select many media items |
+| Multi-select media | done | Open Select media from the chat header menu |
 | Bulk forward | planned | Risky: can become automation-like |
-| Bulk download | planned | Risky: privacy and data-handling implications |
+| Bulk download | done | Download selected chat attachments |
 | Bulk export | planned | Risky: privacy and data-handling implications |
 | Bulk archive/delete | planned | Depends on local and protocol behavior |
 
@@ -89,7 +94,7 @@ This file tracks user-facing product features. For implementation details, archi
 | Feature | Status | Notes |
 | ------- | ------ | ----- |
 | Better media previews | planned | Improved viewing experience |
-| Bulk media download | planned | Risky: data handling and retention concerns |
+| Bulk media download | done | Track progress and retry failed downloads |
 | Organized media exports | planned | Risky: export workflows need clear boundaries |
 | Media retention handling | planned | Needs protocol and storage investigation |
 | View-once media UX | experimental | Risky: must avoid violating expected platform behavior |

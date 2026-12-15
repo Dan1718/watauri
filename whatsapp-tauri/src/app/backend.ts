@@ -136,11 +136,11 @@ export const listBackendMessages = (
 
 export const listBackendContacts = () => request<BackendUser[]>("/api/contacts");
 
-export const sendBackendMessage = (chatId: string, text: string, clientSendId: string, replyToId?: string) =>
+export const sendBackendMessage = (chatId: string, text: string, clientSendId: string, replyToId?: string, mentionedJids?: string[]) =>
   request<BackendMessage>(`/api/chats/${chatId}/send`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ text, clientSendId, replyToId }),
+    body: JSON.stringify({ text, clientSendId, replyToId, mentionedJids }),
   });
 
 async function attachmentRequest<T>(path: string, init: RequestInit): Promise<T> {
@@ -152,14 +152,14 @@ async function attachmentRequest<T>(path: string, init: RequestInit): Promise<T>
   return result;
 }
 
-export async function sendBackendAttachment(chatId: string, file: File, caption: string, replyToId?: string) {
+export async function sendBackendAttachment(chatId: string, file: File, caption: string, replyToId?: string, mentionedJids?: string[]) {
   const body = new FormData();
   body.set("file", file);
   const { id } = await attachmentRequest<{ id: string }>("/api/media/upload", { method: "POST", body });
   return attachmentRequest<BackendMessage>(`/api/chats/${encodeURIComponent(chatId)}/send`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ mediaId: id, text: caption, replyToId }),
+    body: JSON.stringify({ mediaId: id, text: caption, replyToId, mentionedJids }),
   });
 }
 

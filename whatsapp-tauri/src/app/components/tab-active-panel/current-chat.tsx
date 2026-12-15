@@ -1,3 +1,4 @@
+import { serializeMentions, type Mention } from "./composer-mentions";
 import { MessageActions, QuotePreview, useActions } from "./message-actions";
 import { open } from "@tauri-apps/plugin-dialog";
 import { readFile, stat } from "@tauri-apps/plugin-fs";
@@ -418,12 +419,15 @@ function Composer({
   onSent,
 }: {
   chatId: string;
-  sendMessage: (text: string, quote?: Message["quote"]) => boolean;
+  sendMessage: (text: string, quote?: Message["quote"], mentionedJids?: string[]) => boolean;
   canUseWhatsApp: boolean;
   onSent: () => void;
 }) {
   const actions = useActions();
+  const { group } = useCurrentChat();
+  const { profile } = useProfile();
   const [messageText, setMessageText] = useState("");
+  const [mentions, setMentions] = useState<Mention[]>([]);
   const [recordingState, setRecordingState] = useState<"idle" | "recording" | "paused">("idle");
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -486,7 +490,7 @@ function Composer({
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const text = messageText.trim();
+    const { text, mentionedJids } = serializeMentions(messageText, mentions);
     if (!canUseWhatsApp || transferLock.current || isRecording) return;
     if (attachment) {
       transferLock.current = true;
@@ -499,9 +503,10 @@ function Composer({
           throw new Error("Choose a non-empty file up to 32 MiB.");
         }
         const bytes = await readFile(attachment.path);
-        await sendBackendAttachment(chatId, new File([bytes], attachment.name), text, actions?.quote?.id);
+        await sendBackendAttachment(chatId, new File([bytes], attachment.name), text, actions?.quote?.id, mentionedJids);
         actions?.clear();
         setAttachment(null);
+        setMentions([]);
         setMessageText("");
         onSent();
       } catch (error) {
@@ -513,8 +518,9 @@ function Composer({
       return;
     }
     if (!text) return;
-    if (sendMessage(text, actions?.quote)) {
+    if (sendMessage(text, actions?.quote, mentionedJids)) {
       actions?.clear();
+      setMentions([]);
       setMessageText("");
       onSent();
     }
@@ -725,7 +731,8 @@ function Composer({
           </button>
         </div>
       ) : (
-        <ComposerInput value={messageText} onChange={setMessageText} readOnly={transferState === "sending"} />
+        <ComposerInput value={messageText} members={group?.contacts} self={profile.id}
+          onChange={(text, ranges) => { setMessageText(text); setMentions(ranges); }} readOnly={transferState === "sending"} />
       )}
       <button
         type={canSubmit ? "submit" : "button"}
@@ -822,11 +829,11 @@ export default function CurrentChat() {
 
   return (
     <section className="flex h-full min-h-0 w-full flex-col overflow-hidden">
-      <ContactHeader
+      <MediaSelection chatId={chatId} header={start => <ContactHeader
+        onSelectMedia={start}
         infoOpen={infoOpen}
         onToggleInfo={() => setInfoOpen((open) => !open)}
-      />
-      <MediaSelection chatId={chatId}>
+      />}>
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <div className="relative flex min-h-0 min-w-0 flex-1 flex-col items-center justify-end bg-[#161717] bg-[url('/background.webp')] bg-repeat bg-[length:594px_auto]">
           <MessageActions key={chatId} chat={chatId} canSend={!cannotSend && canUseWhatsApp}>

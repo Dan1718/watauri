@@ -63,3 +63,9 @@ describe("splitMessageContent", () => {
     ]);
   });
 });
+
+test("plain numeric text before a selected mention keeps its own label", () => {
+  const parts = splitMessageContent("@123 then @456", [{ jid: "456@lid", name: "Maya" }]);
+  expect(parts[0]).toEqual({ type: "text", text: "@123" });
+  expect(parts.at(-1)).toMatchObject({ type: "mention", fallbackText: "@456", target: { name: "Maya" } });
+});

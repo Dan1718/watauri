@@ -409,11 +409,12 @@ test("sending a reply keeps the quote through acknowledgement and transmits raw 
     body = JSON.parse(String(init?.body));
     return new Promise<Response>(resolve => { acknowledge = resolve; });
   }) as typeof fetch;
-  await act(async () => { expect(current.sendMessage("*hello*", quote)).toBe(true); });
-  expect(body).toMatchObject({ text: "*hello*", replyToId: "a-1" });
+  await act(async () => { expect(current.sendMessage("*hello* @123", quote, ["123@lid"])).toBe(true); });
+  expect(body).toMatchObject({ text: "*hello* @123", replyToId: "a-1", mentionedJids: ["123@lid"] });
   expect(current.messages.find(m => m.pending)?.quote).toEqual(quote);
+  expect(current.messages.find(m => m.pending)?.mentionedJids).toEqual(["123@lid"]);
   await act(async () => acknowledge(Response.json({
-    id: "sent", senderId: "me", text: "*hello*", timestamp: "2026-01-02T00:00:00Z", isFromMe: true, status: "sent", quote,
+    id: "sent", senderId: "me", text: "*hello* @123", mentionedJids: ["123@lid"], timestamp: "2026-01-02T00:00:00Z", isFromMe: true, status: "sent", quote,
   })));
   expect(current.messages.find(m => m.id === "sent")?.quote).toEqual(quote);
   expect(current.messages.some(m => m.pending)).toBe(false);

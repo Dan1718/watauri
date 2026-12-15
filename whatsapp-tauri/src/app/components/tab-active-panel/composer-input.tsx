@@ -1,9 +1,12 @@
+import { groupMembers, mentionField, mentionQuery, searchMembers, selectMember, type Mention } from "./composer-mentions";
+import type { CurrentChatContacts } from "../../context/current-chat-provider";
+import Profile from "../profile";
 import { SmileyIcon } from "@phosphor-icons/react";
 import { Compartment, EditorState, Prec, Transaction } from "@codemirror/state";
 import { EditorView, keymap, placeholder } from "@codemirror/view";
 import { history, historyKeymap } from "@codemirror/commands";
 import { composerTheme, formatting, resetDraft, toggleStyle } from "./composer-editor";
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { emojiData, findEmojiByShortcode, getEmojiShortcode, searchEmojiShortcodes } from "./composer-emoji";
 
 function EmojiPicker({ id, onSelect, onDismiss }: {
@@ -71,11 +74,14 @@ function EmojiPicker({ id, onSelect, onDismiss }: {
 export default function ComposerInput({
   value,
   onChange,
+  members, self,
   readOnly = false,
 }: {
   value: string;
   readOnly?: boolean;
-  onChange: (text: string) => void;
+  members?: CurrentChatContacts;
+  self?: string;
+  onChange: (text: string, mentions: Mention[]) => void;
 }) {
   const id = useId();
   const empty = value === "";
@@ -92,6 +98,7 @@ export default function ComposerInput({
   const [dismissed, setDismissed] = useState(false);
   const [caret, setCaret] = useState<number | null>(null);
   const [active, setActive] = useState(0);
+  const [mentions, setMentions] = useState<Mention[]>([]);
 
   useEffect(() => {
     if (!pickerOpen) return;
@@ -106,13 +113,25 @@ export default function ComposerInput({
     };
   }, [pickerOpen]);
 
-  const token = focused && !composing && !pickerOpen && !dismissed && caret !== null
+  const roster = useMemo(() => groupMembers(members ?? {}, self), [members, self]);
+  const suggest = focused && !readOnly && !composing && !pickerOpen && !dismissed && caret !== null;
+  const query = suggest && roster.length ? mentionQuery(value, caret, mentions) : null;
+  const matches = query ? searchMembers(roster, query.query) : [];
+  const member = matches[active];
+  const token = suggest && !query
     ? getEmojiShortcode(value, caret)
     : null;
   const suggestions = token && !token.closed ? searchEmojiShortcodes(token.query) : [];
   const selected = suggestions[active];
   const listId = `${id}-suggestions`;
   const pickerId = `${id}-picker`;
+
+  function chooseMember(index: number) {
+    const view = input.current;
+    if (!view || !query || !matches[index] || readOnly) return;
+    view.dispatch(selectMember(view.state, query.from, query.to, matches[index]));
+    view.focus();
+  }
 
   function insertEmoji(emoji: string, start: number, end: number) {
     if (readOnly) return;
@@ -131,13 +150,14 @@ export default function ComposerInput({
   }
 
   function handleKeyDown(event: KeyboardEvent) {
-    if (event.isComposing || !token || !selected) return;
+    if (event.isComposing || (!member && !selected)) return;
+    const count = member ? matches.length : suggestions.length;
 
     switch (event.key) {
       case "ArrowDown":
       case "ArrowUp":
         event.preventDefault();
-        setActive((active + (event.key === "ArrowDown" ? 1 : -1) + suggestions.length) % suggestions.length);
+        setActive((active + (event.key === "ArrowDown" ? 1 : -1) + count) % count);
         break;
       case "Escape":
         event.preventDefault();
@@ -147,7 +167,8 @@ export default function ComposerInput({
       case "Tab":
         if (event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return;
         event.preventDefault();
-        insertEmoji(selected.native, token.start, token.end);
+        if (member) chooseMember(active);
+        else if (token && selected) insertEmoji(selected.native, token.start, token.end);
         break;
     }
   }
@@ -157,7 +178,7 @@ export default function ComposerInput({
 
   useLayoutEffect(() => {
     const extensions = [
-      history(), formatting, composerTheme, EditorView.lineWrapping, placeholder("Type a message"),
+      history(), mentionField, formatting, composerTheme, EditorView.lineWrapping, placeholder("Type a message"),
       editable.of(EditorView.editable.of(true)),
       keymap.of([
         { key: "Mod-b", run: toggleStyle("*") },
@@ -199,7 +220,9 @@ export default function ComposerInput({
         setActive(0);
         if (update.docChanged) {
           setDismissed(false);
-          callbacks.current.onChange(update.state.doc.toString());
+          const ranges = update.state.field(mentionField);
+          setMentions(ranges);
+          callbacks.current.onChange(update.state.doc.toString(), ranges);
         }
       }),
     ];
@@ -215,6 +238,7 @@ export default function ComposerInput({
     if (view.state.doc.toString() === value) return;
     if (!value) {
       resetDraft(view, makeState.current());
+      setMentions([]);
       selection.current = { start: 0, end: 0 };
       setCaret(0);
     } else {
@@ -234,8 +258,9 @@ export default function ComposerInput({
     field.setAttribute("role", "combobox");
     field.setAttribute("aria-label", "Message");
     field.setAttribute("aria-autocomplete", "list");
-    field.setAttribute("aria-expanded", String(Boolean(selected)));
-    if (selected) {
+    field.setAttribute("aria-expanded", String(Boolean(selected || member)));
+    if (selected || member) {
+      document.getElementById(`${listId}-${active}`)?.scrollIntoView?.({ block: "nearest" });
       field.setAttribute("aria-controls", listId);
       field.setAttribute("aria-activedescendant", `${listId}-${active}`);
     } else {
@@ -280,6 +305,20 @@ export default function ComposerInput({
           onDismiss={dismissPicker}
         />
       ) : null}
+      {member && <ul id={listId} role="listbox" aria-label="Group members"
+        className="absolute bottom-full left-0 z-20 mb-3 max-h-64 w-full max-w-96 overflow-y-auto rounded-xl border border-white/5 bg-[#242626] p-1.5 shadow-xl">
+        {matches.map((person, index) => (
+          <li key={person.jid} id={`${listId}-${index}`} role="option" aria-selected={index === active}
+            onMouseDown={event => event.preventDefault()} onMouseMove={() => setActive(index)}
+            onClick={() => chooseMember(index)}
+            className={`flex cursor-pointer items-center gap-3 rounded-lg px-3 py-2 text-sm text-white ${index === active ? "bg-white/10" : ""}`}>
+            <Profile size="8" url={person.avatar} />
+            <span className="min-w-0 flex-1 truncate">{person.name}</span>
+            {person.phone && person.name.replace(/\D/g, "") !== person.phone.replace(/\D/g, "") &&
+              <span className="truncate text-xs text-white/60">{person.phone}</span>}
+          </li>
+        ))}
+      </ul>}
       {selected && token ? (
         <ul id={listId} role="listbox" aria-label="Emoji suggestions" className="absolute bottom-full left-0 z-20 mb-2 w-full max-w-80 rounded-xl border border-white/10 bg-[#202223] p-1.5 shadow-xl">
           {suggestions.map(({ shortcode, native }, index) => (

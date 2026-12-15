@@ -45,7 +45,7 @@ export type CurrentChatData = {
 
 export type CurrentChat = CurrentChatData & {
   loadCurrentChat: (chat: Partial<CurrentChatData>) => void;
-  sendMessage: (text: string, quote?: Message["quote"]) => boolean;
+  sendMessage: (text: string, quote?: Message["quote"], mentionedJids?: string[]) => boolean;
   canUseWhatsApp: boolean;
   loadTarget?: (id: string) => Promise<void>;
   loadOlderMessages: () => Promise<void>;
@@ -541,7 +541,7 @@ export default function CurrentChatProvider({ children, canUseWhatsApp = true }:
     if (currentChatRef.current.chatId === chatId) await requestPage(chatId, "forward");
   }, [requestPage]);
 
-  const sendMessage = useCallback((text: string, quote?: Message["quote"]) => {
+  const sendMessage = useCallback((text: string, quote?: Message["quote"], mentionedJids?: string[]) => {
     const trimmedText = text.trim();
     const chatId = currentChatRef.current.chatId;
     if (!canUseWhatsApp || !chatId || !trimmedText) return false;
@@ -553,6 +553,7 @@ export default function CurrentChatProvider({ children, canUseWhatsApp = true }:
     const optimisticMessage: Message = {
       id: optimisticId,
       quote,
+      mentionedJids,
       clientSendId,
       contactId: fallbackContactId,
       message: trimmedText,
@@ -574,7 +575,7 @@ export default function CurrentChatProvider({ children, canUseWhatsApp = true }:
       ? { ...prev, messages: mergeMessages(prev.messages, [optimisticMessage]), error: null }
       : prev);
 
-    void sendBackendMessage(chatId, trimmedText, clientSendId, quote?.id).then((sentMessage) => {
+    void sendBackendMessage(chatId, trimmedText, clientSendId, quote?.id, mentionedJids).then((sentMessage) => {
       const message = toMessage(sentMessage, fallbackContactId);
       const replaceOptimistic = (messages: Message[]) => {
         const withoutOptimistic = messages.filter(({ id, clientSendId: pendingSendId }) =>

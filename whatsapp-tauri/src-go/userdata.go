@@ -131,6 +131,7 @@ func (s *UserDataStore) migrate() error {
 	defer tx.Rollback()
 
 	queries := []string{
+		`CREATE TABLE IF NOT EXISTS archive_settings(id INTEGER PRIMARY KEY CHECK(id=1),auto_unarchive INTEGER NOT NULL,changed INTEGER NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS message_pins(chat_jid TEXT, message_id TEXT, changed INTEGER NOT NULL, expires INTEGER NOT NULL, PRIMARY KEY(chat_jid,message_id))`,
 		`CREATE TABLE IF NOT EXISTS chats (
 			jid TEXT PRIMARY KEY,
@@ -252,6 +253,7 @@ func (s *UserDataStore) migrate() error {
 		{"avatar_picture_id", "TEXT"},
 		{"avatar_status", "TEXT"},
 		{"avatar_updated_at", "TEXT"},
+		{"archive_changed_at", "INTEGER NOT NULL DEFAULT 0"},
 		{"pin_changed_at", "INTEGER NOT NULL DEFAULT 0"},
 		{"is_pinned", "INTEGER NOT NULL DEFAULT 0"},
 		{"unread_reminder", "INTEGER NOT NULL DEFAULT 0"},
@@ -468,7 +470,7 @@ func (s *UserDataStore) UpsertChat(chat Chat) error {
 			last_message_sender=COALESCE(NULLIF(EXCLUDED.last_message_sender, ''), last_message_sender),
 			initial_unread=CASE WHEN ? AND chats.last_read_timestamp IS NULL AND chats.initial_unread IS NULL THEN EXCLUDED.initial_unread ELSE chats.initial_unread END,
 			is_group=CASE WHEN EXCLUDED.is_group = 1 THEN 1 ELSE chats.is_group END,
-			is_archived=CASE WHEN ? THEN EXCLUDED.is_archived ELSE chats.is_archived END,
+			is_archived=CASE WHEN ? AND chats.archive_changed_at=0 THEN EXCLUDED.is_archived ELSE chats.is_archived END,
 			is_starred=CASE WHEN ? THEN EXCLUDED.is_starred ELSE chats.is_starred END,
 			is_community=CASE WHEN ? THEN EXCLUDED.is_community ELSE chats.is_community END,
 			updated_at=EXCLUDED.updated_at`,
@@ -772,6 +774,9 @@ func upsertJIDMappingTx(tx *sql.Tx, lidJID, phoneJID string, start time.Time) er
 		return err
 	}
 	if changed > 0 && lidJID != "" && phoneJID != "" && lidJID != phoneJID {
+		if err := mergeChatArchiveAlias(tx, lidJID, phoneJID); err != nil {
+			return err
+		}
 		if err := mergeChatPinAlias(tx, lidJID, phoneJID); err != nil {
 			return err
 		}
@@ -819,7 +824,7 @@ func (s *UserDataStore) queryChats(ctx context.Context, ids []string, participan
 		LEFT JOIN group_metadata gm ON gm.chat_jid = c.jid
 		WHERE c.jid <> ?
         -- Ignore unpins received before any chat data.
-        AND (c.pin_changed_at = 0 OR c.is_pinned OR c.updated_at IS NOT NULL OR gm.chat_jid IS NOT NULL)
+        AND ((c.pin_changed_at = 0 AND c.archive_changed_at = 0) OR c.is_pinned OR c.updated_at IS NOT NULL OR gm.chat_jid IS NOT NULL)
 		`
 	args := []any{types.StatusBroadcastJID.String()}
 	if len(ids) > 0 {
@@ -1236,6 +1241,16 @@ func (s *UserDataStore) insertMessageLocked(ctx context.Context, msg Message, li
 		}
 	}
 
+	// Only a newly inserted inbound message can move an archived chat.
+	if rows > 0 && live && !msg.IsFromMe {
+		_, err = tx.ExecContext(ctx, `UPDATE chats SET is_archived=0,archive_changed_at=?
+ WHERE jid=? AND is_archived=1 AND archive_changed_at<? AND last_message_timestamp_epoch=?
+ AND (SELECT auto_unarchive FROM archive_settings WHERE id=1)=1`, epoch/1e6, msg.ChatJID, epoch/1e6, epoch)
+		if err != nil {
+			tx.Rollback()
+			return false, err
+		}
+	}
 	if rows > 0 || outgoing {
 		if outgoing || (live && msg.IsFromMe) || (!msg.IsFromMe && msg.Status == "read") {
 			err = advanceBoundary(tx, msg.ChatJID, epoch, msg.ID, outgoing)

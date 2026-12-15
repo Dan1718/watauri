@@ -120,6 +120,13 @@ export function listBackendChats(ids: string[] = [], signal?: AbortSignal) {
 export const loadGroupChat = (id: string, signal: AbortSignal) =>
   request<BackendChat[]>(`/api/chats?id=${encodeURIComponent(id)}`, { signal });
 
+export const setBackendChatArchived = (chatId: string, archived: boolean) =>
+  request<void>(`/api/chats/${encodeURIComponent(chatId)}/archive`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ archived }),
+  });
+
 export async function setBackendChatPinned(chatId: string, pinned: boolean) {
   const response = await fetch(`${API_BASE}/api/chats/${encodeURIComponent(chatId)}/pin`, {
     method: "POST",

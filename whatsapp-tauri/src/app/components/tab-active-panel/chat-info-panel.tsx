@@ -1,3 +1,4 @@
+import { useChatArchive } from "@/app/hooks/use-chat-archive";
 import { useChatPin } from "@/app/hooks/use-chat-pin";
 import { Chat, Message } from "@/app/context/chats-provider";
 import { Contact } from "@/app/context/contacts-provider";
@@ -100,6 +101,7 @@ export default function ChatInfoPanel({ chatId, contact, group, messages, userId
   const pinned = Boolean(chat?.pinned);
   const { togglePin, savingPin, pinError } = useChatPin(chatId, pinned, setChatPinned);
   const archived = Boolean(chat?.archived);
+  const { toggleArchive, savingArchive, archiveError } = useChatArchive(chatId, archived, setChatArchived);
   const [showAll, setShowAll] = useState(false);
   const [mediaFilter, setMediaFilter] = useState<(typeof mediaFilters)[number][0]>("image");
   const [duration, setDuration] = useState("Off");
@@ -186,6 +188,7 @@ export default function ChatInfoPanel({ chatId, contact, group, messages, userId
             </button>
           </div>
           {pinError && <p role="alert" className="text-sm text-red-300">{pinError}</p>}
+          {archiveError && <p role="alert" className="text-sm text-red-300">{archiveError}</p>}
           {muteError && <p role="alert" className="text-sm text-red-300">Could not update chat mute.</p>}
           <h3 className="max-w-full truncate text-xl font-semibold">{group?.name ?? contact?.displayName}</h3>
           {group ? <button className="green-action mt-1 rounded px-1 text-sm text-emerald-400 focus-visible:outline-2 focus-visible:outline-emerald-400" type="button">Add a description</button> : <p className="mt-1 text-sm text-white/50">{contact?.typing ? "typing..." : contact?.statusMessage || "Online"}</p>}
@@ -321,7 +324,7 @@ export default function ChatInfoPanel({ chatId, contact, group, messages, userId
       </div>
 
       <nav aria-label="Chat actions" className="relative grid shrink-0 grid-cols-4 bg-panel px-2 py-2">
-        <button aria-pressed={archived} className={`flex min-w-0 flex-col items-center gap-1 rounded-lg py-2 text-[11px] hover:bg-white/8 focus-visible:outline-2 focus-visible:outline-emerald-400 ${archived ? "text-emerald-400" : "text-white/60 hover:text-white"}`} onClick={() => setChatArchived(chatId, !archived)} type="button">
+        <button aria-pressed={archived} className={`flex min-w-0 flex-col items-center gap-1 rounded-lg py-2 text-[11px] hover:bg-white/8 focus-visible:outline-2 focus-visible:outline-emerald-400 ${archived ? "text-emerald-400" : "text-white/60 hover:text-white"}`} disabled={savingArchive} onClick={() => void toggleArchive()} type="button">
           {archived ? <ArrowUUpLeftIcon aria-hidden size={22} /> : <ArchiveBoxIcon aria-hidden size={22} />}<span className="truncate">{archived ? "Unarchive" : "Archive"}</span>
         </button>
         {[{ icon: ClockIcon, label: "Remind me" }, { icon: MagnifyingGlassIcon, label: "Search" }].map((action) => (

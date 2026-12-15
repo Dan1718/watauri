@@ -8,7 +8,7 @@ import (
 
 // Use the timeline's exact ordering, including its tie-break for equal timestamps.
 const afterBoundary = "(m.timestamp_epoch,m.id) > (COALESCE(c.last_read_timestamp,-9223372036854775808),COALESCE(c.last_read_message_id,''))"
-const unreadCountSQL = `(SELECT COUNT(*) FROM messages m WHERE m.chat_jid=c.jid AND m.is_from_me=0 AND ` + afterBoundary + `)`
+const unreadCountSQL = `(SELECT COUNT(*) FROM messages m WHERE m.chat_jid=c.jid AND m.change_kind NOT IN ('delete','revoke') AND m.is_from_me=0 AND ` + afterBoundary + `)`
 
 func migrateReadBoundary(tx *sql.Tx) error {
 	var legacy, flags, through bool
@@ -75,7 +75,7 @@ func migrateReadBoundary(tx *sql.Tx) error {
 			return err
 		}
 	}
-	_, err := tx.Exec(`CREATE VIEW IF NOT EXISTS message_state AS SELECT m.*, (m.is_from_me=0 AND ` + afterBoundary + `) AS unread
+	_, err := tx.Exec(`DROP VIEW IF EXISTS message_state; CREATE VIEW message_state AS SELECT m.*, (m.change_kind NOT IN ('delete','revoke') AND m.is_from_me=0 AND ` + afterBoundary + `) AS unread
  FROM messages m JOIN chats c ON c.jid=m.chat_jid`)
 	return err
 }

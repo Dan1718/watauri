@@ -32,7 +32,14 @@ export const sendReaction = (chat: string, id: string, emoji: string) =>
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id, emoji }),
   });
 
+export const changeMessage = (chat: string, id: string, kind: "edit" | "delete" | "revoke", text: string, mentions: string[]) =>
+  attachmentRequest<boolean>(`/api/chats/${encodeURIComponent(chat)}/change`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(kind === "edit" ? { id, kind, text, mentions } : { id, kind }),
+  });
+
 export type BackendMessage = {
+  change?: "edit" | "delete" | "revoke";
   ownReaction?: string;
   reactions?: { emoji: string; senderId: string; timestamp: number }[];
   quote?: Quote;

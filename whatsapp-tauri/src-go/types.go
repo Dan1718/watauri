@@ -22,6 +22,7 @@ type Reaction struct {
 }
 
 type Message struct {
+	Change         string     `json:"change,omitempty"`
 	Reactions      []Reaction `json:"reactions"`
 	OwnReaction    string     `json:"ownReaction,omitempty"`
 	Quote          *Quote     `json:"quote,omitempty"`

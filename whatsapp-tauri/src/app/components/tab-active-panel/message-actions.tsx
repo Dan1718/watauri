@@ -1,6 +1,7 @@
 import { EmojiPicker } from "./composer-input";
 import { ForwardDialog, canForward, toggleID } from "./forwarding";
-import { ArrowBendUpRightIcon, CheckSquareIcon, PlusIcon, SmileyIcon, ArrowBendUpLeftIcon, ArrowRightIcon, CopyIcon, CaretDownIcon } from "@phosphor-icons/react";
+import { canChange, MessageChangeDialog } from "./message-change";
+import { ArrowBendUpRightIcon, CheckSquareIcon, PencilSimpleIcon, TrashIcon, PlusIcon, SmileyIcon, ArrowBendUpLeftIcon, ArrowRightIcon, CopyIcon, CaretDownIcon } from "@phosphor-icons/react";
 import PinIcon from "./pin-icon";
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { sendReaction, changePin, getPins, type Pin, type Quote } from "../../backend";
@@ -32,6 +33,7 @@ type Actions = {
   selection?: string[];
   toggle: (id: string) => void;
   forward: (ids: string[]) => void;
+  change: (message: Message, editing: boolean) => void;
   react: (message: Message, emoji: string) => void;
   pickReaction: (message: Message) => void;
   reply: (message: Message) => void;
@@ -80,6 +82,7 @@ function PinnedText({ pin }: { pin: Pin }) {
 export function MessageActions({ chat, canSend, children }: { chat: string; canSend: boolean; children: ReactNode }) {
   const { subscribe } = useRealtime();
   const { messages, loadTarget } = useCurrentChat();
+  const [changeTarget, setChangeTarget] = useState<{ message: Message; editing: boolean }>();
   const [reactionTarget, pickReaction] = useState<Message>();
   const picker = useRef<HTMLDialogElement>(null);
   const sending = useRef(new Set<string>());
@@ -163,7 +166,7 @@ export function MessageActions({ chat, canSend, children }: { chat: string; canS
     return () => document.removeEventListener("keydown", cancel, true);
   }, [quote, selection, forwarding]);
   function reply(m: Message) {
-    if (!canSend || m.pending || m.sent === false) return;
+    if (!canSend || m.change === "revoke" || m.pending || m.sent === false) return;
     setQuote({ id: m.id, senderId: m.contactId, text: m.message, mediaType: m.mediaType, isFromMe: m.isSentFromUser });
   }
   function jump(id: string) {
@@ -185,7 +188,7 @@ export function MessageActions({ chat, canSend, children }: { chat: string; canS
   }
   const current = pins.length ? pins[index % pins.length] : undefined;
   return (
-    <ActionContext.Provider value={{ selection, toggle, forward, react, pickReaction, reply, quote, clear: () => setQuote(undefined), jump, target, pin, pins, canSend, notify }}>
+    <ActionContext.Provider value={{ selection, toggle, forward, change: (message, editing) => setChangeTarget({ message, editing }), react, pickReaction, reply, quote, clear: () => setQuote(undefined), jump, target, pin, pins, canSend, notify }}>
       {current && <div className="z-20 flex h-10 w-full shrink-0 items-center gap-3 bg-rail px-4 text-[13px] text-white shadow-sm">
         <button type="button" aria-label={`Pinned message ${index % pins.length + 1} of ${pins.length}. Go to message`}
           className="flex h-full min-w-0 flex-1 items-center gap-3 text-left" onClick={() => {
@@ -218,6 +221,7 @@ export function MessageActions({ chat, canSend, children }: { chat: string; canS
             void react(reactionTarget, emoji);
           }} />}
       </dialog>
+      {changeTarget && <MessageChangeDialog chat={chat} {...changeTarget} close={() => setChangeTarget(undefined)} />}
       {children}
       {selection && <div className="z-30 flex w-full items-center gap-4 bg-rail px-5 py-4 text-white">
         <button onClick={() => setSelection(undefined)}>Cancel</button>
@@ -267,7 +271,7 @@ function ReactionBar({ message }: { message: Message }) {
 export function Reaction({ message }: { message: Message }) {
   const actions = useActions();
   const menu = useRef<HTMLDivElement>(null);
-  if (!actions?.canSend || message.pending || message.sent === false) return null;
+  if (!actions?.canSend || message.change === "revoke" || message.pending || message.sent === false) return null;
   return (
     <div className="opacity-0 transition-opacity group-hover/message:opacity-100 focus-within:opacity-100">
       <button type="button" aria-label="React" aria-haspopup="menu" className="flex rounded-full text-white/40"
@@ -283,7 +287,7 @@ export function MessageMenu({ message }: { message: Message }) {
   const actions = useActions();
   const menu = useRef<HTMLDivElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
-  if (!actions || actions.selection || (!actions.canSend && !message.message && !canForward(message)) || message.pending || message.sent === false) return null;
+  if (!actions || actions.selection || message.pending || message.sent === false) return null;
   const pinned = actions.pins.some(p => p.id === message.id);
   return (
     <div className="absolute right-0 top-0 z-10">
@@ -292,8 +296,9 @@ export function MessageMenu({ message }: { message: Message }) {
         onClick={event => toggleMenu(menu.current!, event.currentTarget)}><CaretDownIcon size={16} /></button>
       <div ref={menu} popover="auto" role="menu" className={popoverStyle}
         onClick={() => { if (menu.current?.matches(":popover-open")) menu.current.hidePopover(); }}>
-        <ReactionBar message={message} />
+        {message.change !== "revoke" && <ReactionBar message={message} />}
         <div className={`mx-auto ${panelStyle} ${actions.canSend ? "mt-1" : ""}`}>
+          {message.change !== "revoke" && <>
           {actions.canSend && <button role="menuitem" onClick={() => actions.reply(message)}><ArrowBendUpLeftIcon size={16} />Reply</button>}
           {message.message && <button role="menuitem" onClick={async () => {
             try { await navigator.clipboard.writeText(message.message); } catch { actions.notify("Could not copy message"); }
@@ -310,6 +315,9 @@ export function MessageMenu({ message }: { message: Message }) {
               dialog.current?.showModal();
             }
           }}><PinIcon unpin={pinned} />{pinned ? "Unpin" : "Pin"}</button>}
+          {actions.canSend && canChange(message, "edit") && <button role="menuitem" onClick={() => actions.change(message, true)}><PencilSimpleIcon size={16} />Edit</button>}
+          </>}
+          <button role="menuitem" onClick={() => actions.change(message, false)}><TrashIcon size={16} />Delete</button>
         </div>
       </div>
       <dialog ref={dialog} className="m-auto w-[365px] max-w-[92vw] rounded-2xl bg-raised p-6 text-white shadow-xl backdrop:bg-black/70">

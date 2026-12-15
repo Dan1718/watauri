@@ -25,6 +25,7 @@ export type ReactionType = {
 };
 
 export type Message = {
+  change?: BackendMessage["change"];
   quote?: BackendMessage["quote"];
   id: string;
   clientSendId?: string;
@@ -96,7 +97,8 @@ function toMessage(message: BackendMessage, fallbackContactId: string): Message 
   return {
     id: message.id,
     contactId: isFromMe ? fallbackContactId : normalizeJid(message.senderId),
-    message: message.text,
+    change: message.change,
+    message: message.change === "revoke" ? (message.isFromMe ? "You deleted this message" : "This message was deleted") : message.text,
     timestamp: message.timestamp,
     isSentFromUser: isFromMe,
     sent: message.status !== "pending",

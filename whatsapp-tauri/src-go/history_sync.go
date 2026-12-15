@@ -265,9 +265,11 @@ func (wa *WAManager) processHistoryChunk(data *waHistorySync.HistorySync, syncTi
 			end := min(start+historyBatchMessages, len(history))
 			phaseStarted := time.Now()
 			historyMessages := make([]Message, 0, end-start)
+			var reactions []reactionUpdate
 			historyPushNames := make(map[string]string)
 			for _, historymsg := range history[start:end] {
 				messagesSeen++
+				reactions = append(reactions, historyReactions(chatJID, historymsg.GetMessage())...)
 				if info := historymsg.GetMessage(); info.GetPinInChat() != nil {
 					if err := wa.store.historyPin(canonicalChatJID, info); err != nil {
 						log.Print(err)
@@ -282,6 +284,10 @@ func (wa *WAManager) processHistoryChunk(data *waHistorySync.HistorySync, syncTi
 				if evt == nil {
 					log.Printf("[wa] skipped nil parsed history message in %s", chatJID)
 					messagesSkipped++
+					continue
+				}
+				if evt.Message.GetReactionMessage() != nil {
+					reactions = append(reactions, eventReaction(evt))
 					continue
 				}
 				if evt.Message.GetPinInChatMessage() != nil {
@@ -308,6 +314,9 @@ func (wa *WAManager) processHistoryChunk(data *waHistorySync.HistorySync, syncTi
 			insertCtx, finishInsert := traceStart(ctx, "history_sync.insert_messages", map[string]any{"count": len(historyMessages)})
 			inserted, err := wa.store.InsertHistoryMessagesContext(insertCtx, historyMessages, historyPushNames)
 			finishInsert(err)
+			if reactionErr := wa.store.applyReactions(insertCtx, canonicalChatJID, reactions); reactionErr != nil {
+				log.Printf("[wa] history reactions: %v", reactionErr)
+			}
 			wa.historyWrites.unlock()
 			batchPersist := time.Since(phaseStarted)
 			persistTime += batchPersist

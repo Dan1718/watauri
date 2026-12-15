@@ -1,5 +1,5 @@
 import { createContext, PropsWithChildren, useEffect, useState } from "react";
-import { getBackendProfile } from "../backend";
+import { getBackendProfile, saveReceiptPreference } from "../backend";
 
 export type Profile = {
   id: string;
@@ -14,6 +14,8 @@ export const ProfileContext = createContext<
   | {
       profile: Profile;
       isLoading: boolean;
+      savingReceipts?: boolean;
+      receiptError?: string;
       setReadReceiptsEnabled: (enabled: boolean) => void;
     }
 >(undefined);
@@ -36,22 +38,31 @@ const FALLBACK = {
 export default function ProfileProvider({ children }: PropsWithChildren) {
   const [value, setValue] = useState({ ...FALLBACK, isLoading: true });
 
-  const setReadReceiptsEnabled = (enabled: boolean) => {
-    localStorage.setItem(READ_RECEIPTS_KEY, String(enabled));
-    setValue((current) => ({
-      ...current,
-      profile: { ...current.profile, readReceiptsEnabled: enabled },
-    }));
+  const [savingReceipts, setSavingReceipts] = useState(true);
+  const [receiptError, setReceiptError] = useState("");
+  const setReadReceiptsEnabled = async (enabled: boolean) => {
+    setSavingReceipts(true);
+    setReceiptError("");
+    try {
+      await saveReceiptPreference(enabled);
+      localStorage.setItem(READ_RECEIPTS_KEY, String(enabled));
+      setValue((current) => ({
+        ...current,
+        profile: { ...current.profile, readReceiptsEnabled: enabled },
+      }));
+    } catch {
+      setReceiptError("Could not save read receipt settings. Please try again.");
+    } finally {
+      setSavingReceipts(false);
+    }
   };
 
   useEffect(() => {
-    const stored = localStorage.getItem(READ_RECEIPTS_KEY);
-    if (stored !== null) {
-      setValue((current) => ({
-        ...current,
-        profile: { ...current.profile, readReceiptsEnabled: stored === "true" },
-      }));
-    }
+    const enabled = localStorage.getItem(READ_RECEIPTS_KEY) !== "false";
+    setValue((current) => ({
+      ...current, profile: { ...current.profile, readReceiptsEnabled: enabled },
+    }));
+    void setReadReceiptsEnabled(enabled);
 
     const controller = new AbortController();
     getBackendProfile(controller.signal)
@@ -70,7 +81,7 @@ export default function ProfileProvider({ children }: PropsWithChildren) {
   }, []);
 
   return (
-    <ProfileContext.Provider value={{ ...value, setReadReceiptsEnabled }}>
+    <ProfileContext.Provider value={{ ...value, savingReceipts, receiptError, setReadReceiptsEnabled }}>
       {children}
     </ProfileContext.Provider>
   );

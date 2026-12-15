@@ -195,7 +195,7 @@ func newWAManager(store *UserDataStore) (*WAManager, error) {
 				}
 				var err error
 				if v.Type == "read-self" {
-					_, err = wa.store.markChatRead(chatJID, ids, false, true)
+					_, err = wa.store.MarkChatRead(chatJID, ids)
 				} else {
 					err = wa.store.UpdateMessageStatusContext(eventCtx, ids, newStatus)
 				}
@@ -1185,48 +1185,17 @@ func (wa *WAManager) MarkRead(ctx context.Context, chatID string, sendReceipt bo
 	}
 
 	wa.mu.RLock()
-	client := wa.client
 	store := wa.store
 	wa.mu.RUnlock()
-
 	if store == nil {
 		return 0, errPersistMessage
 	}
-	if sendReceipt && client == nil {
-		return 0, errWAUnavailable
-	}
-	messages, err := store.GetUnreadInboundMessages(chatJID.String(), messageIDs)
+	unreadCount, err := store.readThrough(chatJID.String(), messageIDs, len(messageIDs) == 0, sendReceipt)
 	if err != nil {
 		return 0, fmt.Errorf("%w: %v", errPersistMessage, err)
 	}
-
-	filteredIDs := make([]string, 0, len(messages))
-	bySender := map[string][]types.MessageID{}
-	for _, message := range messages {
-		filteredIDs = append(filteredIDs, message.ID)
-		bySender[message.SenderID] = append(bySender[message.SenderID], types.MessageID(message.ID))
-
-	}
-	if sendReceipt && len(messages) > 0 {
-		now := time.Now()
-		for senderID, ids := range bySender {
-			senderJID, err := types.ParseJID(senderID)
-			if err != nil {
-				return 0, fmt.Errorf("%w: invalid sender jid %q: %v", errInvalidChatID, senderID, err)
-			}
-			if err := client.MarkRead(ctx, ids, now, chatJID, senderJID); err != nil {
-				return 0, err
-			}
-		}
-	}
-	unreadCount, err := store.markChatRead(chatJID.String(), filteredIDs, len(messageIDs) == 0, false)
-	if err != nil {
-		return 0, fmt.Errorf("%w: %v", errPersistMessage, err)
-	}
-	if len(filteredIDs) > 0 || len(messageIDs) == 0 {
-		publishRealtime(RealtimeEvent{Type: "receipt", ChatID: chatJID.String(), MessageIDs: filteredIDs})
-		publishRealtime(RealtimeEvent{Type: "chat", ChatID: chatJID.String()})
-	}
+	publishRealtime(RealtimeEvent{Type: "receipt", ChatID: chatJID.String(), MessageIDs: messageIDs})
+	publishRealtime(RealtimeEvent{Type: "chat", ChatID: chatJID.String()})
 	return unreadCount, nil
 }
 

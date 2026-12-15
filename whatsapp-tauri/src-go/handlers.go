@@ -200,6 +200,13 @@ func handleMessages(w http.ResponseWriter, r *http.Request) {
 			}
 			handleSendMessage(w, r, chatID)
 			return
+		case "reminder":
+			if r.Method != http.MethodPost {
+				methodNotAllowed(w, http.MethodPost)
+				return
+			}
+			handleUnreadReminder(w, r, chatID)
+			return
 		case "mute":
 			if r.Method != http.MethodPost {
 				methodNotAllowed(w, http.MethodPost)
@@ -594,7 +601,7 @@ func requirePaired(handler http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		if r.Method == http.MethodPost &&
-			(strings.HasSuffix(r.URL.Path, "/send") || strings.HasSuffix(r.URL.Path, "/read") || r.URL.Path == "/api/media/upload") &&
+			(strings.HasSuffix(r.URL.Path, "/send") || r.URL.Path == "/api/media/upload") &&
 			auth.Status != "connected" {
 			writeJSONError(w, "WhatsApp is offline", http.StatusServiceUnavailable)
 			return
@@ -650,6 +657,25 @@ func handleContacts(w http.ResponseWriter, r *http.Request) {
 	}
 	json.NewEncoder(w).Encode(contacts)
 	log.Printf("[http] GET /api/contacts -> %d contacts", len(contacts))
+}
+
+func handleUnreadReminder(w http.ResponseWriter, r *http.Request, chatID string) {
+	var body struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Enabled == nil {
+		writeJSONError(w, "enabled must be a boolean", http.StatusBadRequest)
+		return
+	}
+	switch err := store.SetUnreadReminder(r.Context(), chatID, *body.Enabled); {
+	case errors.Is(err, sql.ErrNoRows):
+		http.NotFound(w, r)
+	case err != nil:
+		writeJSONError(w, "failed to update unread reminder", http.StatusInternalServerError)
+	default:
+		publishRealtime(RealtimeEvent{Type: "chat", ChatID: chatID})
+		w.WriteHeader(http.StatusNoContent)
+	}
 }
 
 func handleChatMute(w http.ResponseWriter, r *http.Request, chatID string) {

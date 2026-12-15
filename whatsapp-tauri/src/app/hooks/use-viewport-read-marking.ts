@@ -13,14 +13,28 @@ export function useViewportReadMarking(
   useEffect(() => {
     if (!scroller || !active) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const flush = () => {
-      timer = undefined;
-      if (!canReadConversation(active, document.visibilityState, document.hasFocus())) return;
-      const ids = visibleUnreadIds(scroller, window.innerWidth, window.innerHeight);
-      markVisibleMessagesRead(chatId, ids);
+    const since = new Map<string, number>();
+    const reset = () => {
+      since.clear();
+      clearTimeout(timer);
     };
     const schedule = () => {
-      if (timer === undefined) timer = setTimeout(flush, 200);
+      clearTimeout(timer);
+      if (!canReadConversation(active, document.visibilityState, document.hasFocus())) return reset();
+      const now = performance.now();
+      const visible = new Set(visibleUnreadIds(scroller, window.innerWidth, window.innerHeight));
+      for (const id of since.keys()) if (!visible.has(id)) since.delete(id);
+      const ready: string[] = [];
+      let delay = Infinity;
+      for (const id of visible) {
+        const start = since.get(id) ?? now;
+        since.set(id, start);
+        const remaining = 200 - (now - start);
+        if (remaining <= 0) ready.push(id);
+        else delay = Math.min(delay, remaining);
+      }
+      if (delay < Infinity) timer = setTimeout(schedule, Math.ceil(delay));
+      if (ready.length) markVisibleMessagesRead(chatId, ready);
     };
     const observer = new MutationObserver(schedule);
     observer.observe(scroller, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-unread-message-id", "style"] });
@@ -28,10 +42,16 @@ export function useViewportReadMarking(
     resize.observe(scroller);
     scroller.addEventListener("scroll", schedule, { passive: true });
     window.addEventListener("focus", schedule);
+    window.addEventListener("blur", reset);
     window.addEventListener("resize", schedule);
     document.addEventListener("visibilitychange", schedule);
     // Retry failures and rows that became visible while a previous batch was in flight.
-    const retry = setInterval(schedule, 1000);
+    const retry = setInterval(() => {
+      schedule();
+      if (!since.size && canReadConversation(active, document.visibilityState, document.hasFocus())) {
+        markVisibleMessagesRead(chatId, []);
+      }
+    }, 1000);
     schedule();
     return () => {
       clearTimeout(timer);
@@ -40,6 +60,7 @@ export function useViewportReadMarking(
       resize.disconnect();
       scroller.removeEventListener("scroll", schedule);
       window.removeEventListener("focus", schedule);
+      window.removeEventListener("blur", reset);
       window.removeEventListener("resize", schedule);
       document.removeEventListener("visibilitychange", schedule);
     };

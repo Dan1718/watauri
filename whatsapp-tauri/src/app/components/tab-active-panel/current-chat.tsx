@@ -34,6 +34,14 @@ import MessageReactions from "./message-reactions";
 
 const INITIAL_ITEM_INDEX = 1_000_000;
 
+export function isJumpToLatestShortcut(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.isComposing || event.repeat) return false;
+  if (!event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || event.key !== "ArrowDown") return false;
+  if (document.querySelector('dialog[open], [role="menu"]:popover-open')) return false;
+  if (event.target instanceof Element && event.target.closest('[role="menu"], [role="dialog"], [aria-modal="true"]')) return false;
+  return true;
+}
+
 function messageDay(timestamp: Message["timestamp"]) {
   return typeof timestamp === "number" ? dayjs.unix(timestamp) : dayjs(timestamp);
 }
@@ -143,7 +151,7 @@ const MessageRow = memo(function MessageRow({
   );
 });
 
-const MessageList = memo(function MessageList({
+export const MessageList = memo(function MessageList({
   chatId,
   messages,
   contacts,
@@ -158,9 +166,7 @@ const MessageList = memo(function MessageList({
   unreadCount,
   unreadAnchorMessageId,
   scrollToBottomRequest,
-  canUseWhatsApp,
   markVisibleMessagesRead,
-  markEntireChatRead,
   onOpenMention,
 }: {
   chatId: string;
@@ -177,9 +183,7 @@ const MessageList = memo(function MessageList({
   unreadCount: number;
   unreadAnchorMessageId: string | null;
   scrollToBottomRequest: number;
-  canUseWhatsApp: boolean;
   markVisibleMessagesRead: (chatId: string, ids: string[]) => void;
-  markEntireChatRead: (chatId: string) => void;
   onOpenMention: (jid: string) => void;
 }) {
   const { getContact } = useContacts();
@@ -191,7 +195,7 @@ const MessageList = memo(function MessageList({
   const openingUnreadCount = useRef(unreadCount).current;
   const [openingPositioned, setOpeningPositioned] = useState(false);
   const setScroller = useViewportReadMarking(
-    chatId, markVisibleMessagesRead, canUseWhatsApp && !isLoading && (openingUnreadCount === 0 || openingPositioned),
+    chatId, markVisibleMessagesRead, !isLoading && (openingUnreadCount === 0 || openingPositioned),
   );
   const scrollerRef = useRef<HTMLElement | null>(null);
   const handleScrollerRef = useViewportScrollerRef(setScroller, scrollerRef);
@@ -210,7 +214,12 @@ const MessageList = memo(function MessageList({
   const committedFirstItemIndex = useRef(INITIAL_ITEM_INDEX);
   const virtuosoRef = useRef<VirtuosoHandle>(null);
   let firstItemIndex = committedFirstItemIndex.current;
-  const unreadMarkerIndex = useMemo(() => messages.findIndex(isUnreadInbound), [messages]);
+  const [dividerId, setDividerId] = useState<string | null>(null);
+  const markerId = dividerId ?? unreadAnchorMessageId ?? messages.find(isUnreadInbound)?.id;
+  useEffect(() => {
+    if (!isLoading && !dividerId && markerId) setDividerId(markerId);
+  }, [dividerId, isLoading, markerId]);
+  const unreadMarkerIndex = markerId ? messageIndexes.get(markerId) ?? -1 : -1;
   const oldestUnreadIndex = unreadAnchorMessageId
     ? messageIndexes.get(unreadAnchorMessageId) ?? unreadMarkerIndex
     : unreadMarkerIndex;
@@ -267,6 +276,22 @@ const MessageList = memo(function MessageList({
     }
   }, [scrollToBottomRequest]);
 
+  const jumpToLatest = useCallback(() => {
+    if (jumpingToLatest || isLoading || (!messages.length && !hasNewerMessages)) return;
+    setJumpingToLatest(true);
+    if (hasNewerMessages) void loadLatestMessages();
+  }, [hasNewerMessages, isLoading, jumpingToLatest, loadLatestMessages, messages.length]);
+
+  useEffect(() => {
+    const handleShortcut = (event: KeyboardEvent) => {
+      if (!isJumpToLatestShortcut(event)) return;
+      event.preventDefault();
+      jumpToLatest();
+    };
+    document.addEventListener("keydown", handleShortcut);
+    return () => document.removeEventListener("keydown", handleShortcut);
+  }, [jumpToLatest]);
+
   useLayoutEffect(() => {
     if (openingPositioned || openingUnreadCount === 0 || messages.length === 0 || isLoading) return;
     if (oldestUnreadIndex >= 0) {
@@ -306,12 +331,11 @@ const MessageList = memo(function MessageList({
         void loadNewerMessages?.();
       } else {
         setFollowingLatest(true);
-        if (canUseWhatsApp && openingPositioned && unreadCount > 0) markEntireChatRead(chatId);
       }
     });
     return () => cancelAnimationFrame(frame);
-  }, [canUseWhatsApp, chatId, hasNewerMessages, isAtBottom, isLoading, loadNewerMessages, markEntireChatRead,
-    messages.length, openingPositioned, openingUnreadCount, unreadCount]);
+  }, [hasNewerMessages, isAtBottom, isLoading, loadNewerMessages,
+    messages.length, openingPositioned, openingUnreadCount]);
 
 
   return (
@@ -407,12 +431,10 @@ const MessageList = memo(function MessageList({
         <button
           type="button"
           disabled={jumpingToLatest || isLoading}
+          aria-keyshortcuts="Control+ArrowDown"
           aria-label={unreadCount ? `Jump to ${unreadCount} new ${unreadCount === 1 ? "message" : "messages"}` : "Jump to latest message"}
           className="absolute bottom-3 left-1/2 z-20 flex -translate-x-1/2 items-center gap-2 rounded-full border border-white/10 bg-[#111b21]/95 px-2 py-1.5 text-xs font-medium text-[#00a884] shadow-lg backdrop-blur-sm transition hover:bg-[#202c33] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#00a884]"
-          onClick={() => {
-            setJumpingToLatest(true);
-            if (hasNewerMessages) void loadLatestMessages();
-          }}
+          onClick={jumpToLatest}
         >
           {unreadCount > 0 && <>
             <span className="rounded-full bg-accent px-1.5 py-0.5 text-[10px] font-semibold text-[#0b141a]">
@@ -800,7 +822,6 @@ export default function CurrentChat() {
     canUseWhatsApp,
     loadOlderMessages,
     markVisibleMessagesRead,
-    markEntireChatRead,
   } = useCurrentChat();
   const { chats: { complete } } = useChats();
   const { profile: { blueTickEnabled, id: userId } } = useProfile();
@@ -881,9 +902,7 @@ export default function CurrentChat() {
               hasNewerMessages={hasNewerMessages}
               loadNewerMessages={loadNewerMessages}
               loadOlderMessages={loadOlderMessages}
-              canUseWhatsApp={canUseWhatsApp}
               markVisibleMessagesRead={markVisibleMessagesRead}
-              markEntireChatRead={markEntireChatRead}
               onOpenMention={openMentionedChat}
               unreadCount={unreadCount}
               unreadAnchorMessageId={unreadAnchorMessageId}

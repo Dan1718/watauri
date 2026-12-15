@@ -115,6 +115,7 @@ type Chat struct {
 	LastMessageSender    string         `json:"-"`
 	CanSend              bool           `json:"canSend"`
 	IsPinned             bool           `json:"isPinned"`
+	UnreadReminder       bool           `json:"unreadReminder"`
 	IsMuted              bool           `json:"isMuted"`
 	IsFavorite           bool           `json:"isFavorite"`
 	IsAnnouncement       bool           `json:"isAnnouncement"`

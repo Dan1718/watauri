@@ -1,3 +1,4 @@
+import { setUnreadReminder } from "@/app/backend";
 import {
   DotsThreeVerticalIcon,
   MagnifyingGlassIcon,
@@ -64,6 +65,8 @@ const ChatRow = memo(function ChatRow({
   blueTickEnabled,
   loadCurrentChat,
 }: ChatRowProps) {
+  const [reminderError, setReminderError] = useState(false);
+  const reminderLabel = chat.unreadReminder ? "Clear unread reminder" : "Mark as unread";
   const rowRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (isHighlighted) rowRef.current?.scrollIntoView({ block: "nearest" });
@@ -84,88 +87,105 @@ const ChatRow = memo(function ChatRow({
     : "No messages yet";
 
   return (
-    <button
-      ref={rowRef}
-      style={isHighlighted ? { boxShadow: "inset 0 0 0 2px #21c063" } : undefined}
-      onClick={() => loadCurrentChat({
-        chatId: chat.id,
-        page: 0,
-        unreadCount: chat.unreadCount,
-      })}
-      className={`outline-none flex items-center text-left w-full gap-3 h-[72px] px-3 rounded-xl cursor-pointer ${
-        isCurrent ? "bg-selected hover:bg-selected" : "hover:bg-white/5"
-      }`}
-    >
-      <div className="shrink-0">
-        {!chat.group ? (
-          <Profile size="12" url={avatar} />
-        ) : (
-          <Profile size="12" url={chat.groupAvatar}>
-            {!chat.groupAvatar ? (
-              <div className="h-full w-full flex justify-center items-center bg-white/50">
-                <UsersThreeIcon className="size-7 text-white" weight="fill" />
-              </div>
-            ) : undefined}
-          </Profile>
-        )}
-      </div>
-      <div className="min-w-0 flex-1 flex flex-col justify-center items-start">
-        <p className="text-white truncate text-base leading-6 mb-0.5 w-full" style={{ textAlign: "left" }}>
-          {name}
-        </p>
-        <div className="flex justify-start items-center gap-1 w-full">
-          {lastMessage && (
-            <MessageStatusIcon
-              isSentFromUser={lastMessage.isSentFromUser}
-              read={lastMessage.read}
-              delivered={lastMessage.delivered}
-              sent={lastMessage.sent}
-              pending={lastMessage.pending}
-              blueTickEnabled={blueTickEnabled}
-            />
-          )}
-          {lastMessage && typingMatchesLastSender ? (
-            <p className="text-accent truncate text-[15px]">{metaMessage}</p>
+    <div className="group relative">
+      <button
+        ref={rowRef}
+        style={isHighlighted ? { boxShadow: "inset 0 0 0 2px #21c063" } : undefined}
+        onClick={() => loadCurrentChat({
+          chatId: chat.id,
+          page: 0,
+          unreadCount: chat.unreadCount,
+        })}
+        className={`outline-none flex items-center text-left w-full gap-3 h-[72px] px-3 rounded-xl cursor-pointer ${
+          isCurrent ? "bg-selected hover:bg-selected" : "hover:bg-white/5"
+        }`}
+      >
+        <div className="shrink-0">
+          {!chat.group ? (
+            <Profile size="12" url={avatar} />
           ) : (
-            <p
-              className={`text-sm leading-5 ${
-                !lastMessage || chat.read || lastMessage.isSentFromUser
-                  ? "text-secondary"
-                  : "text-white font-semibold"
-              } whitespace-nowrap truncate text-ellipsis overflow-hidden`}
-            >
-              {metaMessage}
-            </p>
+            <Profile size="12" url={chat.groupAvatar}>
+              {!chat.groupAvatar ? (
+                <div className="h-full w-full flex justify-center items-center bg-white/50">
+                  <UsersThreeIcon className="size-7 text-white" weight="fill" />
+                </div>
+              ) : undefined}
+            </Profile>
           )}
         </div>
-      </div>
-      <div className="shrink-0 flex h-[46px] flex-col items-end">
-        <p
-          className={`text-xs leading-5 ${
-            !lastMessage || chat.read || lastMessage.isSentFromUser
-              ? "text-secondary"
-              : "text-accent font-semibold"
-          }`}
-        >
-          {lastMessage ? formatTime(lastMessage.timestamp) : ""}
-        </p>
-        {chat.unreadCount > 0 ? (
-          <span
-            aria-label={`${chat.unreadCount} unread ${chat.unreadCount === 1 ? "message" : "messages"}`}
-            className="mt-1 grid place-items-center rounded-full text-xs font-semibold leading-4"
-            style={{
-              backgroundColor: "#21c063",
-              color: "#081c15",
-              height: 20,
-              minWidth: 20,
-              paddingInline: chat.unreadCount < 10 ? 0 : 6,
-            }}
+        <div className="min-w-0 flex-1 flex flex-col justify-center items-start">
+          <p className="text-white truncate text-base leading-6 mb-0.5 w-full" style={{ textAlign: "left" }}>
+            {name}
+          </p>
+          <div className="flex justify-start items-center gap-1 w-full">
+            {lastMessage && (
+              <MessageStatusIcon
+                isSentFromUser={lastMessage.isSentFromUser}
+                read={lastMessage.read}
+                delivered={lastMessage.delivered}
+                sent={lastMessage.sent}
+                pending={lastMessage.pending}
+                blueTickEnabled={blueTickEnabled}
+              />
+            )}
+            {lastMessage && typingMatchesLastSender ? (
+              <p className="text-accent truncate text-[15px]">{metaMessage}</p>
+            ) : (
+              <p
+                className={`text-sm leading-5 ${
+                  !lastMessage || chat.read || lastMessage.isSentFromUser
+                    ? "text-secondary"
+                    : "text-white font-semibold"
+                } whitespace-nowrap truncate text-ellipsis overflow-hidden`}
+              >
+                {metaMessage}
+              </p>
+            )}
+          </div>
+        </div>
+        <div className="shrink-0 flex h-[46px] min-w-7 flex-col items-end">
+          <p
+            className={`text-xs leading-5 ${
+              !lastMessage || chat.read || lastMessage.isSentFromUser
+                ? "text-secondary"
+                : "text-accent font-semibold"
+            }`}
           >
-            {unreadCountFormatter.format(chat.unreadCount).toLowerCase()}
-          </span>
-        ) : null}
-      </div>
-    </button>
+            {lastMessage ? formatTime(lastMessage.timestamp) : ""}
+          </p>
+          {chat.unreadCount > 0 ? (
+            <span
+              aria-label={`${chat.unreadCount} unread ${chat.unreadCount === 1 ? "message" : "messages"}`}
+              className="mt-1 grid place-items-center rounded-full text-xs font-semibold leading-4"
+              style={{
+                backgroundColor: "#21c063",
+                color: "#081c15",
+                height: 20,
+                minWidth: 20,
+                paddingInline: chat.unreadCount < 10 ? 0 : 6,
+              }}
+            >
+              {unreadCountFormatter.format(chat.unreadCount).toLowerCase()}
+            </span>
+          ) : null}
+        </div>
+      </button>
+      <button
+        type="button"
+        title={reminderLabel}
+        aria-label={`${reminderLabel} for ${name}`}
+        aria-pressed={Boolean(chat.unreadReminder)}
+        className={`absolute bottom-2 grid size-6 place-items-center rounded-full bg-background hover:bg-selected focus:opacity-100 group-hover:opacity-100 ${chat.unreadReminder ? "text-accent" : "pointer-events-none text-secondary opacity-0 group-hover:pointer-events-auto focus:pointer-events-auto"}`}
+        style={{ right: chat.unreadCount ? 52 : 12 }}
+        onClick={() => {
+          setReminderError(false);
+          void setUnreadReminder(chat.id, !chat.unreadReminder).catch(() => setReminderError(true));
+        }}
+      >
+        <span aria-hidden className={`size-3 rounded-full border-2 border-current ${chat.unreadReminder ? "bg-current" : ""}`} />
+      </button>
+      {reminderError && <p role="alert" className="text-sm text-red-300">Could not save reminder.</p>}
+    </div>
   );
 });
 

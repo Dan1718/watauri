@@ -177,18 +177,11 @@ test("opening a group loads just its roster and changing chats drops it", async 
   expect(chats.complete.find(chat => chat.id === "a")?.participants).toEqual([]);
 });
 
-test("cached browsing stays available offline and read marking resumes on reconnect", async () => {
+test("cached messages can be marked read offline while sending stays disabled", async () => {
   await render(false);
   await open("a");
   expect(current.messages.map(({ id }) => id)).toEqual(["a-1", "a-2", "a-3"]);
   expect(current.sendMessage("offline draft")).toBe(false);
-  await mark("a", ["a-1"]);
-  await act(async () => current.markEntireChatRead("a"));
-  expect(requests).toHaveLength(0);
-  expect(current.unreadCount).toBe(3);
-
-  await render(true);
-  expect(current.chatId).toBe("a");
   await mark("a", ["a-1"]);
   expect(requests).toEqual([{ chatId: "a", sendReceipt: true, messageIds: ["a-1"] }]);
   await respond(0, 2);
@@ -202,7 +195,7 @@ test("opening never reads a chat; explicit reads honor privacy, deduplicate, and
   receipts = false;
   await render();
   await mark("a", ["a-1", "a-2", "a-3"]);
-  expect(requests).toEqual([{ chatId: "a", sendReceipt: false, messageIds: ["a-1", "a-2"] }]);
+  expect(requests).toEqual([{ chatId: "a", sendReceipt: false, messageIds: ["a-2"] }]);
   await mark("a", ["a-1"]);
   expect(requests).toHaveLength(1);
   await respond(0, 1);
@@ -232,8 +225,8 @@ test("a partial unread window excludes old history and blocks whole-chat reads",
   expect(current.messages.map(({ id }) => id)).toEqual(["a-1", "a-2", "a-3", "a-4"]);
   await mark("a", ["a-4"]);
   expect(requests[0].messageIds).toEqual(["a-4"]);
-  await respond(0, 2);
-  expect(current.messages.find(isUnreadInbound)?.id).toBe("a-2");
+  await respond(0, 0);
+  expect(current.messages.find(isUnreadInbound)).toBeUndefined();
 
   await act(async () => current.markEntireChatRead("a"));
   expect(requests).toHaveLength(2);
@@ -307,7 +300,15 @@ test("viewport batch remeasures after scrolling, excludes overscan, and checks f
   expect(batches).toHaveLength(0);
   top = 100;
   scroller.dispatchEvent(new dom.Event("scroll"));
+  await act(async () => { await Bun.sleep(130); });
+  top = 280; // Still intersects, but the bottom edge is outside the scroller.
+  scroller.dispatchEvent(new dom.Event("scroll"));
+  top = 100;
+  scroller.dispatchEvent(new dom.Event("scroll"));
+  await act(async () => { await Bun.sleep(120); });
+  expect(batches).toHaveLength(0);
   focused = false;
+  dom.dispatchEvent(new dom.Event("blur"));
   await act(async () => { await Bun.sleep(230); });
   expect(batches).toHaveLength(0);
   focused = true;

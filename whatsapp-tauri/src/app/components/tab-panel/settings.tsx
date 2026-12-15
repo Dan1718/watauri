@@ -47,7 +47,7 @@ function SettingSwitch({ label, ariaLabel = label, description, icon, checked, d
 export default function Settings() {
   const {
     profile: { readReceiptsEnabled },
-    setReadReceiptsEnabled,
+    setReadReceiptsEnabled, savingReceipts, receiptError,
   } = useProfile();
   const [preferences, setPreferences] = useState<NotificationPreferences | null>(null);
   const [saving, setSaving] = useState(false);
@@ -110,9 +110,11 @@ export default function Settings() {
           ariaLabel="Send read receipts"
           description="Let people know when you have read their messages."
           icon={<ChecksIcon aria-hidden size={22} weight="bold" />}
+          disabled={savingReceipts}
           checked={readReceiptsEnabled}
           onCheckedChange={setReadReceiptsEnabled}
         />
+        {receiptError && <p role="alert" className="px-3 text-sm text-red-300">{receiptError}</p>}
       </div>
     </section>
   );

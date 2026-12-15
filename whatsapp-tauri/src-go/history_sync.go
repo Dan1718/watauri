@@ -248,7 +248,7 @@ func (wa *WAManager) processHistoryChunk(data *waHistorySync.HistorySync, syncTi
 		}
 		conversationsStored++
 
-		// Fill unread snapshot slots with the newest imported inbound rows first,
+		// Locate the initial read boundary from the newest inbound rows first,
 		// even when WhatsApp sends the conversation in a different order.
 		history := slices.Clone(conv.GetMessages())
 		slices.SortFunc(history, func(a, b *waHistorySync.HistorySyncMsg) int {

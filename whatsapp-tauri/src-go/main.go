@@ -39,6 +39,7 @@ func main() {
 	log.Printf("[main] WhatsApp manager ready (status: %s)", wa.GetStatus())
 
 	http.HandleFunc("/health", withCORS(handleHealth))
+	http.HandleFunc("/api/messages/search", withCORS(requirePaired(handleMessageSearch)))
 	http.HandleFunc("/api/chats", withCORS(requirePaired(handleChats)))
 	http.HandleFunc("/api/chats/", withCORS(requirePaired(handleMessages)))
 	http.HandleFunc("/api/events", withCORS(requirePaired(handleEvents)))

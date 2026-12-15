@@ -242,3 +242,9 @@ export async function forwardMessages(chat: string, messageIds: string[], recipi
   if (!response.ok) throw new Error(result.error ?? "Could not forward messages");
   return result as ForwardResult[];
 }
+
+export type SearchHit = BackendMessage & { chatJid: string };
+
+export function searchMessages(query: string, offset: number, signal: AbortSignal) {
+  return request<SearchHit[]>(`/api/messages/search?${query}&limit=30&offset=${offset}`, { signal });
+}

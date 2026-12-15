@@ -97,7 +97,7 @@ func (w *traceResponseWriter) statusCode() int {
 
 func traceRoute(path string) string {
 	switch {
-	case path == "/api/chats":
+	case path == "/api/chats", path == "/api/messages/search":
 		return path
 	case strings.HasPrefix(path, "/api/chats/"):
 		suffix := strings.TrimPrefix(path, "/api/chats/")

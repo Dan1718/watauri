@@ -1,3 +1,5 @@
+import { createPortal } from "react-dom";
+import { ChatSearch } from "../components/message-search";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { Window } from "happy-dom";
 import { act, useCallback, useContext, useRef, useState } from "react";
@@ -44,12 +46,12 @@ function Probe() {
   return null;
 }
 
-function Harness({ canUseWhatsApp }: { canUseWhatsApp: boolean }) {
+function Harness({ canUseWhatsApp, children }: { canUseWhatsApp: boolean; children?: React.ReactNode }) {
   return (
     <TabContext.Provider value={{ selectedTab, selectTab: () => {}, topTabs: ["chats", "status"] }}>
       <ProfileContext.Provider value={{ profile: { id: "me", name: "Me", blueTickEnabled: true, readReceiptsEnabled: receipts, avatarUrl: "" }, isLoading: false, setReadReceiptsEnabled: () => {} }}>
         <ContactsContext.Provider value={{ contacts: [], dictionary: [], filteredContacts: [], search: "", error: null, isLoading: false, getContact: () => undefined, filterContacts: () => {}, setIsContactTyping: () => {} }}>
-          <RealtimeProvider><ChatsProvider><CurrentChatProvider canUseWhatsApp={canUseWhatsApp}><Probe /></CurrentChatProvider></ChatsProvider></RealtimeProvider>
+          <RealtimeProvider><ChatsProvider><CurrentChatProvider canUseWhatsApp={canUseWhatsApp}><Probe />{children}</CurrentChatProvider></ChatsProvider></RealtimeProvider>
         </ContactsContext.Provider>
       </ProfileContext.Provider>
     </TabContext.Provider>
@@ -550,4 +552,52 @@ test("reaction groups update on message events even when only ownership changes"
   await refresh();
   expect(current.messages[0].reactions).toBeUndefined();
   expect(current.messages[0].ownReaction).toBeUndefined();
+});
+
+test("selecting a search hit anchors the conversation without marking it read", async () => {
+  const fetchPage = globalThis.fetch;
+  const anchors: string[] = [];
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(String(input));
+    if (url.searchParams.has("anchor")) anchors.push(url.searchParams.get("anchor")!);
+    return fetchPage(input, init);
+  }) as typeof fetch;
+  await render();
+  await act(async () => current.loadCurrentChat({ chatId: "a", unreadCount: 3, searchTarget: { id: "a-2" } }));
+  await act(async () => current.loadCurrentChat({ chatId: "a", searchTarget: { id: "older" } }));
+  await open("b");
+  expect(anchors).toEqual(["message:a-2", "message:older", "oldestUnread"]);
+  expect(current.searchTarget).toBeUndefined();
+  expect(requests).toEqual([]);
+});
+
+test("in-chat media filters find captionless messages and open the selected hit", async () => {
+  const fetchPage = globalThis.fetch;
+  const searches: URLSearchParams[] = [];
+  let closed = false;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(String(input));
+    if (url.pathname !== "/api/messages/search") return fetchPage(input, init);
+    searches.push(url.searchParams);
+    return Response.json([{ chatJid: "a", id: "a-2", senderId: "sender", timestamp: "2026-01-01T00:00:00Z", mediaType: "audio", text: "" }]);
+  }) as typeof fetch;
+  const container = document.createElement("div");
+  await act(async () => root.render(<Harness canUseWhatsApp>
+    {createPortal(<ChatSearch chatId="a" close={() => { closed = true; }} />, container)}
+  </Harness>));
+  await act(async () => container.querySelector<HTMLButtonElement>("button[aria-expanded]")!.click());
+  const media = container.querySelectorAll("select")[1];
+  await act(async () => {
+    media.value = "audio";
+    media.dispatchEvent(new window.Event("change", { bubbles: true }));
+  });
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 300)); });
+  expect(searches[0].get("mediaType")).toBe("audio");
+  expect(searches[0].get("chatId")).toBe("a");
+  const hit = container.querySelector<HTMLButtonElement>('section[aria-label="Message results"] button')!;
+  expect(hit.textContent).toContain("audio");
+  await act(async () => hit.click());
+  expect(current.searchTarget?.id).toBe("a-2");
+  expect(closed).toBe(true);
+  expect(requests).toEqual([]);
 });

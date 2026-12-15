@@ -1793,66 +1793,6 @@ func (s *UserDataStore) ClearAvatarContext(ctx context.Context, jid string, grou
 	return oldID, err
 }
 
-// SearchMessages performs full-text search across messages with optional filters.
-// q is the FTS5 query string (supports AND, OR, NOT, "exact phrase").
-// Filters: senderJID, mediaType, and afterTS are optional (pass empty string to skip).
-// Returns up to limit results starting at offset.
-func (s *UserDataStore) SearchMessages(q, senderJID, mediaType, afterTS string, limit, offset int) ([]Message, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	start := time.Now()
-	log.Printf("[store] SearchMessages q=%q sender=%q media=%q after=%q limit=%d offset=%d", q, senderJID, mediaType, afterTS, limit, offset)
-
-	var afterEpoch int64
-	if afterTS != "" {
-		var err error
-		afterEpoch, err = timestampEpoch(afterTS)
-		if err != nil {
-			return nil, err
-		}
-	}
-	query := `SELECT m.id, m.chat_jid, m.sender_jid, m.text, m.timestamp, m.status, m.media_type, m.is_from_me, ` + reactionColumns + `
-		FROM messages m
-		JOIN messages_fts fts ON m.rowid = fts.rowid
-		WHERE messages_fts MATCH ?
-		AND (? == '' OR m.sender_jid = ?)
-		AND (? == '' OR m.media_type = ?)
-		AND (? == '' OR m.timestamp_epoch >= ?)
-		ORDER BY m.timestamp_epoch DESC
-		LIMIT ? OFFSET ?`
-
-	rows, err := s.db.Query(query, q, senderJID, senderJID, mediaType, mediaType, afterTS, afterEpoch, limit, offset)
-	if err != nil {
-		log.Printf("[store] SearchMessages query error: %v (%v)", err, time.Since(start))
-		return nil, err
-	}
-	defer rows.Close()
-
-	var messages []Message
-	for rows.Next() {
-		var m Message
-		var mediaType sql.NullString
-		var isFromMe int
-
-		if err := rows.Scan(&m.ID, &m.ChatJID, &m.SenderID, &m.Text, &m.Timestamp, &m.Status, &mediaType, &isFromMe, &m.OwnReaction, (*reactionList)(&m.Reactions)); err != nil {
-			log.Printf("[store] SearchMessages row scan error: %v (%v)", err, time.Since(start))
-			return nil, err
-		}
-		if mediaType.Valid {
-			m.MediaType = mediaType.String
-		}
-		m.IsFromMe = intToBool(isFromMe)
-		messages = append(messages, m)
-	}
-	if err := rows.Err(); err != nil {
-		log.Printf("[store] SearchMessages rows iteration error: %v (%v)", err, time.Since(start))
-		return nil, err
-	}
-	log.Printf("[store] SearchMessages -> %d results (%v)", len(messages), time.Since(start))
-	return messages, nil
-}
-
 func boolToInt(b bool) int {
 	if b {
 		return 1

@@ -1,3 +1,4 @@
+import { ChatSearch } from "../message-search";
 import { findDirectChat } from "@/app/utils/contact-lookup";
 import { serializeMentions, type Mention } from "./composer-mentions";
 import { canForward } from "./forwarding";
@@ -819,6 +820,7 @@ function Composer({
 
 export default function CurrentChat() {
   const [scrollToBottomRequest, setScrollToBottomRequest] = useState(0);
+  const [searchOpen, setSearchOpen] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false);
   const {
     chatId,
@@ -869,7 +871,8 @@ export default function CurrentChat() {
     const closeChatOnEscape = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || document.querySelector('[role="menu"]:popover-open')) return;
       if (event.target instanceof Element && event.target.closest('[role="menu"], [role="dialog"], [aria-modal="true"]')) return;
-      if (infoOpen) {
+      if (searchOpen || infoOpen) {
+        setSearchOpen(false);
         event.preventDefault();
         setInfoOpen(false);
         return;
@@ -878,7 +881,7 @@ export default function CurrentChat() {
     };
     document.addEventListener("keydown", closeChatOnEscape);
     return () => document.removeEventListener("keydown", closeChatOnEscape);
-  }, [chatId, infoOpen, loadCurrentChat]);
+  }, [chatId, searchOpen, infoOpen, loadCurrentChat]);
   if (!chatId) {
     return (
       <section className="flex h-full w-full flex-col items-center justify-center gap-4 bg-rail px-6 text-center text-white">
@@ -899,10 +902,12 @@ export default function CurrentChat() {
       <MediaSelection chatId={chatId} header={start => <ContactHeader
         onSelectMedia={start}
         infoOpen={infoOpen}
-        onToggleInfo={() => setInfoOpen((open) => !open)}
+        searching={searchOpen}
+        onSearch={() => { setInfoOpen(false); setSearchOpen(open => !open); }}
+        onToggleInfo={() => { setSearchOpen(false); setInfoOpen(open => !open); }}
       />}>
       <div className="@container relative flex min-h-0 flex-1 overflow-hidden">
-        <div className={`relative flex min-h-0 min-w-0 flex-1 flex-col items-center justify-end bg-panel bg-[url('/background.webp')] bg-repeat bg-[length:594px_auto] ${infoOpen ? "@max-[700px]:invisible" : ""}`}>
+        <div className={`relative flex min-h-0 min-w-0 flex-1 flex-col items-center justify-end bg-panel bg-[url('/background.webp')] bg-repeat bg-[length:594px_auto] ${infoOpen || searchOpen ? "@max-[700px]:invisible" : ""}`}>
           <MessageActions key={chatId} chat={chatId} canSend={!cannotSend && canUseWhatsApp}>
             <MessageList
               key={`messages:${chatId}`}
@@ -940,6 +945,7 @@ export default function CurrentChat() {
             </ComposerSlot>
           </MessageActions>
         </div>
+        {searchOpen && <ChatSearch key={chatId} chatId={chatId} close={() => setSearchOpen(false)} />}
         {infoOpen ? (
           <ChatInfoPanel
             key={chatId}

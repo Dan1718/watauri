@@ -73,10 +73,10 @@ See [Chat frontend flows](./whatsapp-tauri/docs/frontend.md) for composer, messa
 
 | Feature | Status | Notes |
 | ------- | ------ | ----- |
-| Full-text message search | planned | SQLite FTS storage/query support exists; the HTTP endpoint and frontend search UI are not wired |
-| Search by sender | planned | Filter messages by sender |
-| Search by date | planned | Time-based filtering |
-| Search by media type | planned | Images, videos, audio, and documents |
+| Full-text message search | done | Search cached messages across chats or within one chat, then jump to a result |
+| Search by sender | done | Choose a contact or your own messages |
+| Search by date | done | Inclusive local start and end dates |
+| Search by media type | done | Images, videos, audio and documents, including items without captions |
 | Search across groups/filters | planned | Search scoped to custom organization |
 | Search voice transcripts | planned | Depends on voice note transcription |
 

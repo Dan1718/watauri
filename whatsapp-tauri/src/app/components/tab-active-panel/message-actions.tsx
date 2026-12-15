@@ -81,7 +81,7 @@ function PinnedText({ pin }: { pin: Pin }) {
 
 export function MessageActions({ chat, canSend, children }: { chat: string; canSend: boolean; children: ReactNode }) {
   const { subscribe } = useRealtime();
-  const { messages, loadTarget } = useCurrentChat();
+  const { messages, loadTarget, searchTarget } = useCurrentChat();
   const [changeTarget, setChangeTarget] = useState<{ targets: Message[]; editing: boolean }>();
   const [reactionTarget, pickReaction] = useState<Message>();
   const picker = useRef<HTMLDialogElement>(null);
@@ -126,6 +126,9 @@ export function MessageActions({ chat, canSend, children }: { chat: string; canS
 
   const [quote, setQuote] = useState<Quote>();
   const [target, setTarget] = useState<{id: string}>();
+  useEffect(() => {
+    if (searchTarget) setTarget(searchTarget);
+  }, [searchTarget]);
   const [pins, setPins] = useState<Pin[]>([]);
   const pinMenu = useRef<HTMLDivElement>(null);
   const [index, setIndex] = useState(0);

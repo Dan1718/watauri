@@ -31,6 +31,7 @@ export type CurrentChatContactsGroup = {
 };
 
 export type CurrentChatData = {
+  searchTarget?: { id: string };
   chatId: string | null;
   contact: Contact | null;
   messages: Message[];
@@ -335,6 +336,7 @@ export default function CurrentChatProvider({ children, canUseWhatsApp = true }:
     }
   }, [readBatches]);
 
+  const lastSearch = useRef<CurrentChatData["searchTarget"]>(undefined);
   const refreshCurrentChat = useCallback(async (chatId: string, reopen = false) => {
     const activeRequest = requestRef.current;
     if (activeRequest) await activeRequest.done;
@@ -347,8 +349,17 @@ export default function CurrentChatProvider({ children, canUseWhatsApp = true }:
     const chatId = currentChat.chatId;
     if (!chatId || !pollingActive) return;
 
-    void refreshCurrentChat(chatId);
-  }, [currentChat.chatId, pollingActive, refreshCurrentChat]);
+    const target = currentChat.searchTarget;
+    if (target && target !== lastSearch.current) {
+      lastSearch.current = target;
+      const current = currentChatRef.current;
+      if (current.isLoading || !current.messages.some(message => message.id === target.id)) {
+        void requestPage(chatId, "initial", target.id);
+      }
+    } else {
+      void refreshCurrentChat(chatId);
+    }
+  }, [currentChat.chatId, currentChat.searchTarget, pollingActive, refreshCurrentChat, requestPage]);
 
   useEffect(() => {
     const chatId = currentChat.chatId;
@@ -431,6 +442,7 @@ export default function CurrentChatProvider({ children, canUseWhatsApp = true }:
       return {
         ...prev,
         ...(isNewChat ? {
+          searchTarget: undefined,
           contact: null,
           group: null,
           messages: cached?.messages ?? [],

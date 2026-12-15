@@ -4,13 +4,15 @@ import { resolveContactDisplayName } from "@/app/utils";
 import Profile from "../profile";
 import {
   CaretDownIcon, DotsThreeVerticalIcon, ImagesIcon,
-  InfoIcon,
+  InfoIcon, MagnifyingGlassIcon,
   UsersThreeIcon,
   VideoCameraIcon,
 } from "@phosphor-icons/react";
 import TooltipWrapper from "../tooltip-wrapper";
 
-export default function ContactHeader({ infoOpen, onToggleInfo, onSelectMedia }: {
+export default function ContactHeader({ infoOpen, onToggleInfo, onSelectMedia, onSearch, searching }: {
+  onSearch?: () => void;
+  searching?: boolean;
   onSelectMedia?: () => void;
   infoOpen: boolean;
   onToggleInfo: () => void;
@@ -27,6 +29,10 @@ export default function ContactHeader({ infoOpen, onToggleInfo, onSelectMedia }:
             <CaretDownIcon className="text-white size-5" weight="bold" />
           </div>
         </TooltipWrapper>
+        {onSearch && <button type="button" aria-label="Search in chat" aria-expanded={searching}
+          className="rounded-full p-2 text-white hover:bg-white/10 aria-expanded:text-accent" onClick={onSearch}>
+          <MagnifyingGlassIcon className="size-5" weight="bold" />
+        </button>}
         <button
           aria-label={infoOpen ? `Close ${group ? "group" : "contact"} info` : `Open ${group ? "group" : "contact"} info`}
           aria-pressed={infoOpen}

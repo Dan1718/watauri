@@ -1,3 +1,4 @@
+import { useMessageSearch } from "../message-search";
 import { setUnreadReminder } from "@/app/backend";
 import {
   ArchiveBoxIcon,
@@ -398,6 +399,7 @@ function Chats({ selectedTab }: { selectedTab: string }) {
   const { loadCurrentChat, contact, chatId } = useCurrentChat();
   const { profile: { blueTickEnabled } } = useProfile();
 
+  const { controls, filtered: messageOnly, results } = useMessageSearch(search);
   const [searchIndex, setSearchIndex] = useState(0);
   const sidebarChats = useMemo(
     () => filtered.filter((chat) => chat.archived === (selectedTab === "archived")),
@@ -414,7 +416,7 @@ function Chats({ selectedTab }: { selectedTab: string }) {
     const query = search.toLowerCase();
     return query ? sidebarChats.filter((chat) => getChatName(chat).toLowerCase().includes(query)) : sidebarChats;
   }, [getChatName, search, sidebarChats]);
-  const highlightedIndex = search ? Math.min(searchIndex, matchingChats.length - 1) : -1;
+  const highlightedIndex = search && !messageOnly ? Math.min(searchIndex, matchingChats.length - 1) : -1;
 
   useEffect(() => {
     if (selectedTab !== "chats" && selectedTab !== "archived") return;
@@ -423,6 +425,7 @@ function Chats({ selectedTab }: { selectedTab: string }) {
       if (event.defaultPrevented || event.isComposing) return;
       if (event.target instanceof Element && event.target.closest('[role="menu"], [role="dialog"], [aria-modal="true"]')) return;
 
+      if (event.target instanceof Element && event.target.closest('aside[aria-label="Search in chat"]')) return;
       if (event.key === "Escape" && search) {
         event.preventDefault();
         updateSearch("");
@@ -514,24 +517,29 @@ function Chats({ selectedTab }: { selectedTab: string }) {
             </button>
           ))}
         </div>
+        {controls}
       </section>
       <SyncIndicator />
       <section className="flex min-h-0 w-full flex-1 flex-col overflow-hidden">
-        <ChatList
-          chats={matchingChats}
-          highlightedIndex={highlightedIndex}
-          getChatName={getChatName}
-          search={search}
-          isLoading={isLoading}
-          error={error}
-          getContact={getContact}
-          currentChatId={chatId}
-          typingContactId={contact?.typing ? contact.id : undefined}
-          blueTickEnabled={blueTickEnabled}
-          setChatPinned={setChatPinned}
-          setChatArchived={setChatArchived}
-          loadCurrentChat={loadCurrentChat}
-        />
+        {!messageOnly && (!results || matchingChats.length > 0) && <div className={results ? "flex max-h-[40%] min-h-0 flex-col" : "h-full"}>
+          {results && <h3 className="px-3 py-2 text-sm font-medium text-accent">Chats</h3>}
+          <ChatList
+            chats={matchingChats}
+            highlightedIndex={highlightedIndex}
+            getChatName={getChatName}
+            search={search}
+            isLoading={isLoading}
+            error={error}
+            getContact={getContact}
+            currentChatId={chatId}
+            typingContactId={contact?.typing ? contact.id : undefined}
+            blueTickEnabled={blueTickEnabled}
+            setChatPinned={setChatPinned}
+            setChatArchived={setChatArchived}
+            loadCurrentChat={loadCurrentChat}
+          />
+        </div>}
+        {results}
       </section>
     </section>
   );

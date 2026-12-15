@@ -34,6 +34,14 @@ import MessageReactions from "./message-reactions";
 
 const INITIAL_ITEM_INDEX = 1_000_000;
 
+export function isJumpToLatestShortcut(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.isComposing || event.repeat) return false;
+  if (!event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || event.key !== "ArrowDown") return false;
+  if (document.querySelector('dialog[open], [role="menu"]:popover-open')) return false;
+  if (event.target instanceof Element && event.target.closest('[role="menu"], [role="dialog"], [aria-modal="true"]')) return false;
+  return true;
+}
+
 function messageDay(timestamp: Message["timestamp"]) {
   return typeof timestamp === "number" ? dayjs.unix(timestamp) : dayjs(timestamp);
 }
@@ -143,7 +151,7 @@ const MessageRow = memo(function MessageRow({
   );
 });
 
-const MessageList = memo(function MessageList({
+export const MessageList = memo(function MessageList({
   chatId,
   messages,
   contacts,
@@ -267,6 +275,22 @@ const MessageList = memo(function MessageList({
       virtuosoRef.current?.scrollToIndex({ index: "LAST", align: "end", behavior: "smooth" });
     }
   }, [scrollToBottomRequest]);
+
+  const jumpToLatest = useCallback(() => {
+    if (jumpingToLatest || isLoading || (!messages.length && !hasNewerMessages)) return;
+    setJumpingToLatest(true);
+    if (hasNewerMessages) void loadLatestMessages();
+  }, [hasNewerMessages, isLoading, jumpingToLatest, loadLatestMessages, messages.length]);
+
+  useEffect(() => {
+    const handleShortcut = (event: KeyboardEvent) => {
+      if (!isJumpToLatestShortcut(event)) return;
+      event.preventDefault();
+      jumpToLatest();
+    };
+    document.addEventListener("keydown", handleShortcut);
+    return () => document.removeEventListener("keydown", handleShortcut);
+  }, [jumpToLatest]);
 
   useLayoutEffect(() => {
     if (openingPositioned || openingUnreadCount === 0 || messages.length === 0 || isLoading) return;
@@ -407,12 +431,10 @@ const MessageList = memo(function MessageList({
         <button
           type="button"
           disabled={jumpingToLatest || isLoading}
+          aria-keyshortcuts="Control+ArrowDown"
           aria-label={unreadCount ? `Jump to ${unreadCount} new ${unreadCount === 1 ? "message" : "messages"}` : "Jump to latest message"}
           className="absolute bottom-3 left-1/2 z-20 flex -translate-x-1/2 items-center gap-2 rounded-full border border-white/10 bg-[#111b21]/95 px-2 py-1.5 text-xs font-medium text-[#00a884] shadow-lg backdrop-blur-sm transition hover:bg-[#202c33] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#00a884]"
-          onClick={() => {
-            setJumpingToLatest(true);
-            if (hasNewerMessages) void loadLatestMessages();
-          }}
+          onClick={jumpToLatest}
         >
           {unreadCount > 0 && <>
             <span className="rounded-full bg-accent px-1.5 py-0.5 text-[10px] font-semibold text-[#0b141a]">

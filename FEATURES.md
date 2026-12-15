@@ -15,7 +15,8 @@ Status: `done` | `in-progress` | `planned` | `experimental`
 | Text, replies, mentions, emoji, formatting | done | Inline CodeMirror preview, `@` mentions, quotes, shortcodes |
 | Message reactions, edits, delete & revoke | done | Full multi-device sync, 15m edit / 48h revoke windows |
 | Forwarding & multi-select | done | Forward to up to 20 chats/contacts; bulk delete |
-| Message & chat pinning, archive, mute | done | Up to 3 pinned chats and 3 pinned messages per chat |
+| Chat pinning, archive, mute | done | Up to 3 pinned chats; archive sync and local mute |
+| Message pinning | in-progress | Pin up to 3 messages per chat with expiry; chat info list open in [#48](https://github.com/Dan1718/watauri/issues/48) |
 | Attachments, media previews & bulk save | done | Upload ≤32 MiB, thumbnails, Tauri dir save / browser ZIP |
 | Cursor pagination & SSE realtime | done | Oldest-unread anchor, jump-to-latest, coalesced sync events |
 | Read receipts & unread reminders | done | Focused 200ms bottom-edge read marking + privacy toggle |

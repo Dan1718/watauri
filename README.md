@@ -34,6 +34,12 @@ whatsapp-tauri/
   docs/         Frontend flow docs
 ```
 
+## Contributing
+
+Contributions are welcome. Check the [open issues](https://github.com/Dan1718/watauri/issues) before starting work.
+
+Use **Rebase and merge** for every pull request. Keep branches current by rebasing onto the latest target branch.
+
 ## Security & Disclaimer
 
 Session and message databases (`*.db*`, `wa-session.db`, `userdata.db`) are stored locally and must never be committed. Keep the backend bound to local use only.

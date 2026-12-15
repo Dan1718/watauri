@@ -11,7 +11,8 @@ import { Chat, Message } from "./chats-provider";
 import { useChats } from "../hooks/use-chats";
 import { useContacts } from "../hooks/use-contacts";
 import { Contact } from "./contacts-provider";
-import { getDisplayNameFromJid, normalizeJid, resolveContactDisplayName } from "../utils";
+import { getDisplayNameFromJid, normalizeJid } from "../utils";
+import { resolveChatContact } from "../utils/message-identity";
 import { BackendMessage, listBackendMessages, markBackendChatRead, sendBackendMessage } from "../backend";
 import { useChatPollingActive } from "../hooks/use-chat-polling-active";
 import { useRealtime } from "./realtime-provider";
@@ -146,10 +147,11 @@ type ActiveRequest = {
   done: Promise<void>;
 };
 
-function sameContact(a: Contact | undefined | null, b: Contact | undefined | null) {
+function sameContact(a: CurrentChatContacts[string] | null, b: CurrentChatContacts[string] | null) {
   return a === b || Boolean(a && b && a.id === b.id && a.displayName === b.displayName &&
     a.contactAvatar === b.contactAvatar && a.statusMessage === b.statusMessage &&
     a.phone === b.phone && a.phoneJid === b.phoneJid && a.lidJid === b.lidJid &&
+    a.name === b.name && a.pushName === b.pushName && a.rank === b.rank &&
     a.isSaved === b.isSaved && a.typing === b.typing);
 }
 
@@ -369,12 +371,8 @@ export default function CurrentChatProvider({ children, canUseWhatsApp = true }:
         : prev);
       if (typeof chat.contactId == "string") {
         const contactId = chat.contactId;
-        const contact = getContact(contactId) ?? {
-          id: contactId,
-          displayName: resolveContactDisplayName({ jid: contactId }),
-          contactAvatar: "",
-          statusMessage: "",
-        };
+        const participant = chat.participants?.find((user) => user.id === contactId);
+        const contact = resolveChatContact(contactId, participant, getContact);
         setCurrentChat((prev) => sameContact(prev.contact, contact) && prev.group === null
           ? prev
           : { ...prev, contact, group: null });
@@ -383,23 +381,7 @@ export default function CurrentChatProvider({ children, canUseWhatsApp = true }:
         const byId = new Map(chat.participants?.map(user => [user.id, user]));
         chat.contactId.forEach((groupContact: string) => {
           const participant = byId.get(groupContact);
-          const contact = (participant?.phoneNumber ? getContact(participant.phoneNumber) : undefined) ?? getContact(groupContact);
-          groupContacts[groupContact] = participant ? {
-            id: participant.id,
-            displayName: resolveContactDisplayName({
-              name: contact?.name || (participant.isSaved ? participant.name : undefined),
-              pushName: contact?.pushName || participant.pushName,
-              phoneNumber: participant.phoneNumber || contact?.phone,
-              jid: participant.id,
-            }),
-            contactAvatar: contact?.contactAvatar || participant.avatar || "",
-            statusMessage: contact?.statusMessage || participant.status || "",
-            phone: participant.phoneNumber || contact?.phone,
-            phoneJid: participant.phoneJid || contact?.phoneJid,
-            lidJid: participant.lidJid || contact?.lidJid,
-            isSaved: participant.isSaved,
-            rank: participant.rank,
-          } : contact;
+          groupContacts[groupContact] = resolveChatContact(groupContact, participant, getContact);
         });
         const group = {
           name: chat.groupName ?? getDisplayNameFromJid(chat.id),

@@ -130,14 +130,45 @@ func TestLocalPreviewMetadata(t *testing.T) {
 	req.RemoteAddr = "127.0.0.1:4567"
 	req.SetPathValue("messageId", "clip")
 	rec := httptest.NewRecorder()
-	handleAttachmentDownload(rec, req)
+	localMedia(handleAttachmentDownload)(rec, req)
 	if rec.Code != 200 || rec.Body.String() != "{\"mime\":\"video/mp4\",\"size\":0,\"thumbnail\":\"YWJj\"}\n" {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
 	}
 	req.Header.Set("Sec-Fetch-Site", "cross-site")
 	rec = httptest.NewRecorder()
-	handleAttachmentDownload(rec, req)
+	localMedia(handleAttachmentDownload)(rec, req)
 	if rec.Code != 403 {
 		t.Fatal(rec.Code)
+	}
+}
+
+func TestBrowserMediaAccess(t *testing.T) {
+	const origin = "http://localhost:3000"
+	for _, tc := range []struct {
+		host, remote, origin string
+		status               int
+	}{
+		{"localhost:8090", "[::1]:5555", origin, 401},
+		{"127.0.0.1:8090", "127.0.0.1:5555", "http://127.0.0.1:1420", 401},
+		{"localhost:8090", "127.0.0.1:5555", "https://example.org", 403},
+		{"localhost:8090", "192.0.2.1:5555", origin, 403},
+		{"example.org:8090", "127.0.0.1:5555", origin, 403},
+		{"localhost:8090", "127.0.0.1:5555", "null", 403},
+	} {
+		req := httptest.NewRequest("GET", "http://"+tc.host+"/api/media/id?chatId=c", nil)
+		req.RemoteAddr = tc.remote
+		req.Header.Set("Origin", tc.origin)
+		req.Header.Set("Sec-Fetch-Site", "same-site")
+		rec := httptest.NewRecorder()
+		localMedia(func(w http.ResponseWriter, _ *http.Request) {
+			writeJSONError(w, "Not paired", http.StatusUnauthorized)
+		})(rec, req)
+		want := ""
+		if tc.status == 401 {
+			want = tc.origin
+		}
+		if rec.Code != tc.status || rec.Header().Get("Access-Control-Allow-Origin") != want {
+			t.Errorf("%+v: got %d %v", tc, rec.Code, rec.Header())
+		}
 	}
 }

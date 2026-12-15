@@ -191,3 +191,16 @@ export const markBackendChatRead = (chatId: string, sendReceipt: boolean, messag
     body: JSON.stringify(messageIds.length ? { sendReceipt, messageIds } : { sendReceipt }),
   });
 };
+
+export type AttachmentMetadata = { size: number; mime: string; thumbnail: string | null };
+
+export async function fetchAttachment(chatId: string, messageId: string, metadata = false) {
+  const query = new URLSearchParams({ chatId });
+  if (metadata) query.set("preview", "metadata");
+  const response = await fetch(`${API_BASE}/api/media/${encodeURIComponent(messageId)}?${query}`);
+  if (!response.ok) {
+    const details = await response.json().catch(() => null);
+    throw new Error(details?.error || `Attachment request failed (${response.status})`);
+  }
+  return response;
+}

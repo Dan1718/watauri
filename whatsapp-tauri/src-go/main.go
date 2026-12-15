@@ -52,7 +52,7 @@ func main() {
 	http.HandleFunc("/api/contacts", withCORS(requirePaired(handleContacts)))
 	http.HandleFunc("/api/avatars/", withCORS(requirePaired(handleAvatar)))
 	http.HandleFunc("/api/media/upload", withCORS(requirePaired(handleAttachmentUpload)))
-	http.HandleFunc("/api/media/{messageId}", requirePaired(handleAttachmentDownload))
+	http.HandleFunc("/api/media/{messageId}", localMedia(requirePaired(handleAttachmentDownload)))
 	log.Println("[main] Registered HTTP handlers")
 
 	log.Printf("[main] Listening on :8090 at %s", time.Now().Format(time.RFC3339))

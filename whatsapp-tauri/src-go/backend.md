@@ -543,9 +543,11 @@ The send endpoint claims the token and uploads the staged file to WhatsApp using
 
 ### `GET /api/media/{messageId}?chatId={chatId}`
 
-Retrieves a sent or received attachment from WhatsApp using the message ID and chat ID. The local desktop client uses this endpoint for explicit previews and saves. Requests must come from a loopback address with host `127.0.0.1:8090` and no `Sec-Fetch-Site` header. Success returns a binary response with an attachment filename.
+Retrieves a sent or received attachment from WhatsApp using the message ID and chat ID. All requests require a paired account and a loopback connection. Native requests use host `127.0.0.1:8090` without Origin or Sec-Fetch-Site. Browser requests can use host `localhost:8090` or `127.0.0.1:8090`. The server allows only HTTP origins on localhost or 127.0.0.1 at port 3000 or 1420 and returns that exact origin on both success and account errors. Success returns a binary response with an attachment filename.
 
-Add `&preview=metadata` for a local SQLite lookup without a WhatsApp download. The JSON response contains `mime`, declared byte `size` (zero if unknown), and `thumbnail` (base64 JPEG or null). New image and video references retain embedded thumbnails up to 128 KiB. Older references and sends without thumbnails support on-demand previews. The desktop client limits full previews to 32 MiB and releases blob URLs when the preview closes or unmounts.
+Add `&preview=metadata` for a local SQLite lookup without a WhatsApp download. The JSON response contains `mime`, declared byte `size` (zero if unknown), and `thumbnail` (base64 JPEG or null). New image and video references retain embedded thumbnails up to 128 KiB. Older references and sends without thumbnails support on-demand previews. Each client limits full previews to 32 MiB and releases blob URLs when the preview closes or unmounts.
+
+Browsers use a file input for uploads and a blob URL for individual downloads. Bulk downloads fetch files sequentially and package successful files in `attachments.zip` in browser memory. Duplicate names receive a numeric prefix. Failed items can be retried separately.
 
 For bulk saves, Tauri prompts for a directory once and requests each selected message sequentially. The sidecar uses its usual temporary staging file and removes it after serving the request. Tauri writes a temporary file in the chosen directory and commits it without overwriting existing files, adding a numbered suffix on collision. Each result is reported separately. Retry asks for a directory again and processes only failed items.
 

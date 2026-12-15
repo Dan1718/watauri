@@ -1,6 +1,7 @@
 import { findDirectChat } from "@/app/utils/contact-lookup";
 import { serializeMentions, type Mention } from "./composer-mentions";
 import { MessageActions, QuotePreview, useActions } from "./message-actions";
+import { isTauri } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { readFile, stat } from "@tauri-apps/plugin-fs";
 import { sendBackendAttachment } from "@/app/backend";
@@ -450,17 +451,24 @@ function Composer({
   const [isDrawerReady, setIsDrawerReady] = useState(false);
   const [isAttachmentDrawerOpen, setIsAttachmentDrawerOpen] = useState(false);
   const [isMediaDrawerOpen, setIsMediaDrawerOpen] = useState(false);
-  const [attachment, setAttachment] = useState<{ path: string; name: string } | null>(null);
+  const [attachment, setAttachment] = useState<File | { path: string; name: string } | null>(null);
   const [transferState, setTransferState] = useState<"idle" | "selecting" | "sending">("idle");
   const [transferError, setTransferError] = useState<string | null>(null);
   const transferLock = useRef(false);
 
+  const fileInput = useRef<HTMLInputElement>(null);
   const selectAttachment = async (photosOnly = false) => {
     if (transferLock.current) return;
     transferLock.current = true;
     setTransferError(null);
     setTransferState("selecting");
     try {
+      if (!isTauri()) {
+        const input = fileInput.current!;
+        input.accept = photosOnly ? "image/*" : "";
+        input.click();
+        return;
+      }
       const selected = await open(photosOnly ? {
         filters: [{ name: "Images", extensions: ["jpg", "jpeg", "png", "webp", "gif", "heic", "avif"] }],
       } : {});
@@ -512,12 +520,12 @@ function Composer({
       setTransferError(null);
       try {
         const maxSize = 32 * 1024 * 1024;
-        const info = await stat(attachment.path);
-        if (!info.isFile || info.size === 0 || info.size > maxSize) {
+        const info = "path" in attachment ? await stat(attachment.path) : attachment;
+        if (("isFile" in info && !info.isFile) || info.size === 0 || info.size > maxSize) {
           throw new Error("Choose a non-empty file up to 32 MiB.");
         }
-        const bytes = await readFile(attachment.path);
-        await sendBackendAttachment(chatId, new File([bytes], attachment.name), text, actions?.quote?.id, mentionedJids);
+        const file = "path" in attachment ? new File([await readFile(attachment.path)], attachment.name) : attachment;
+        await sendBackendAttachment(chatId, file, text, actions?.quote?.id, mentionedJids);
         actions?.clear();
         setAttachment(null);
         setMentions([]);
@@ -544,6 +552,14 @@ function Composer({
 
   return (
     <form className="z-30 mx-3 my-2 flex w-[calc(100%-1.5rem)] flex-wrap items-end gap-y-1 rounded-[28px] bg-raised p-1.5 shadow-sm" onSubmit={handleSubmit}>
+      <input hidden type="file" ref={fileInput} onChange={event => {
+        const file = event.currentTarget.files?.[0];
+        event.currentTarget.value = "";
+        if (file) {
+          setAttachment(file);
+          setIsDrawerOpen(false);
+        }
+      }} />
       {actions?.quote && <div className="flex w-full items-center gap-3 px-2 pt-1">
         <QuotePreview quote={actions.quote} />
         <button type="button" aria-label="Cancel reply" className="grid size-9 shrink-0 place-items-center rounded-full text-white/70 hover:bg-white/10" onClick={actions.clear}><XIcon size={18} /></button>

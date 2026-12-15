@@ -277,12 +277,27 @@ func attachmentFromMessage(wire *waE2E.Message, downloadable bool) (kind, captio
 	return kind, caption, name, payload
 }
 
-func handleAttachmentDownload(w http.ResponseWriter, r *http.Request) {
-	host, _, _ := net.SplitHostPort(r.RemoteAddr)
-	if !net.ParseIP(host).IsLoopback() || r.Host != "127.0.0.1:8090" || r.Header.Get("Sec-Fetch-Site") != "" {
-		writeJSONError(w, "attachment downloads are local only", http.StatusForbidden)
-		return
+func localMedia(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		host, _, _ := net.SplitHostPort(r.RemoteAddr)
+		origin := r.Header.Get("Origin")
+		desktop := origin == "" && r.Host == "127.0.0.1:8090" && r.Header.Get("Sec-Fetch-Site") == ""
+		browser := (r.Host == "localhost:8090" || r.Host == "127.0.0.1:8090") &&
+			(origin == "http://localhost:3000" || origin == "http://127.0.0.1:3000" ||
+				origin == "http://localhost:1420" || origin == "http://127.0.0.1:1420")
+		if !net.ParseIP(host).IsLoopback() || (!desktop && !browser) {
+			writeJSONError(w, "attachment downloads are local only", http.StatusForbidden)
+			return
+		}
+		if browser {
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Add("Vary", "Origin")
+		}
+		next(w, r)
 	}
+}
+
+func handleAttachmentDownload(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
 		writeJSONError(w, "method not allowed", http.StatusMethodNotAllowed)

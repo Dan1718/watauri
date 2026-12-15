@@ -25,6 +25,7 @@ export type ReactionType = {
 };
 
 export type Message = {
+  quote?: BackendMessage["quote"];
   id: string;
   clientSendId?: string;
   contactId: string;

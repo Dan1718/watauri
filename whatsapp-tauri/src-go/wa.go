@@ -34,6 +34,7 @@ var (
 type WAManager struct {
 	client            *whatsmeow.Client
 	historyWrites     historyWritePriority
+	pinWrites         sync.Mutex
 	outgoing          outgoingQueue
 	status            string
 	paired            bool
@@ -404,6 +405,18 @@ func (wa *WAManager) storeMessageEvent(evt *events.Message, source string) bool 
 }
 
 func (wa *WAManager) storeMessageEventContext(ctx context.Context, evt *events.Message, source string) (bool, bool) {
+	if evt != nil && evt.Message.GetPinInChatMessage() != nil {
+		chat, err := wa.store.CanonicalDirectChatJID(evt.Info.Chat.String())
+		if err == nil {
+			err = wa.store.applyPin(chat, evt.Message, evt.Info.Timestamp)
+		}
+		if err != nil {
+			log.Print(err)
+			return false, false
+		}
+		publishRealtime(RealtimeEvent{Type: "chat", ChatID: chat})
+		return true, false
+	}
 	ourMsg, ok := messageFromEvent(evt)
 	if !ok {
 		log.Printf("[wa] Skipping message %s: empty text, no media (reaction/receipt)", evt.Info.ID)
@@ -473,6 +486,7 @@ func messageFromEvent(evt *events.Message) (Message, bool) {
 		AttachmentName: name,
 		MediaPayload:   payload,
 		IsFromMe:       evt.Info.IsFromMe,
+		Quote:          extractQuote(evt.Message),
 		MentionedJIDs:  extractMentionedJIDs(evt.Message),
 	}
 	return ourMsg, true
@@ -1068,10 +1082,10 @@ func intPointer(value int) *int { return &value }
 func (wa *WAManager) SendText(ctx context.Context, chatID, text, clientSendID string) (result Message, resultErr error) {
 	ctx, finish := traceStart(ctx, "whatsapp.send_text", map[string]any{"text_bytes": len(text), "client_send_id_present": clientSendID != ""})
 	defer func() { finish(resultErr) }()
-	return wa.sendOutgoing(ctx, chatID, text, clientSendID, nil)
+	return wa.sendOutgoing(ctx, chatID, text, clientSendID, nil, "")
 }
 
-func (wa *WAManager) sendOutgoing(ctx context.Context, chatID, text, clientSendID string, attachment *stagedAttachment) (Message, error) {
+func (wa *WAManager) sendOutgoing(ctx context.Context, chatID, text, clientSendID string, attachment *stagedAttachment, replyID string) (Message, error) {
 	to, err := types.ParseJID(chatID)
 	if err != nil {
 		return Message{}, fmt.Errorf("%w: %v", errInvalidChatID, err)
@@ -1102,6 +1116,12 @@ func (wa *WAManager) sendOutgoing(ctx context.Context, chatID, text, clientSendI
 		MentionedJIDs: []string{},
 	}
 	wire := &waE2E.Message{Conversation: proto.String(text)}
+	if replyID != "" {
+		message.Quote, err = wa.store.messageTarget(ctx, chatID, replyID)
+		if err != nil {
+			return Message{}, err
+		}
+	}
 	if attachment != nil {
 		wire, err = uploadAttachment(ctx, client, attachment, text)
 		if err != nil {
@@ -1111,6 +1131,9 @@ func (wa *WAManager) sendOutgoing(ctx context.Context, chatID, text, clientSendI
 		if len(message.MediaPayload) > 0 {
 			message.AttachmentName = attachment.name
 		}
+	}
+	if message.Quote != nil {
+		attachReply(wire, message.Quote)
 	}
 	return wa.dispatchOutgoing(ctx, message, func() (whatsmeow.SendResponse, error) {
 		return client.SendMessage(ctx, to, wire, whatsmeow.SendRequestExtra{ID: id})

@@ -16,6 +16,7 @@ type User struct {
 }
 
 type Message struct {
+	Quote          *Quote   `json:"quote,omitempty"`
 	Unread         bool     `json:"unread"`
 	ID             string   `json:"id"`
 	ClientSendID   string   `json:"clientSendId,omitempty"`

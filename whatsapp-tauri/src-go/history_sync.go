@@ -268,6 +268,11 @@ func (wa *WAManager) processHistoryChunk(data *waHistorySync.HistorySync, syncTi
 			historyPushNames := make(map[string]string)
 			for _, historymsg := range history[start:end] {
 				messagesSeen++
+				if info := historymsg.GetMessage(); info.GetPinInChat() != nil {
+					if err := wa.store.historyPin(canonicalChatJID, info); err != nil {
+						log.Print(err)
+					}
+				}
 				evt, err := wa.client.ParseWebMessage(chatJID, historymsg.GetMessage())
 				if err != nil {
 					log.Printf("[wa] failed to parse history message in %s: %v ", chatJID, err)
@@ -277,6 +282,12 @@ func (wa *WAManager) processHistoryChunk(data *waHistorySync.HistorySync, syncTi
 				if evt == nil {
 					log.Printf("[wa] skipped nil parsed history message in %s", chatJID)
 					messagesSkipped++
+					continue
+				}
+				if evt.Message.GetPinInChatMessage() != nil {
+					if err := wa.store.applyPin(canonicalChatJID, evt.Message, evt.Info.Timestamp); err != nil {
+						log.Print(err)
+					}
 					continue
 				}
 				message, ok := messageFromEvent(evt)

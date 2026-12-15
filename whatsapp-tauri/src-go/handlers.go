@@ -101,6 +101,9 @@ func traceRoute(path string) string {
 		return path
 	case strings.HasPrefix(path, "/api/chats/"):
 		suffix := strings.TrimPrefix(path, "/api/chats/")
+		if strings.HasSuffix(suffix, "/pins") {
+			return "/api/chats/:id/pins"
+		}
 		if strings.HasSuffix(suffix, "/send") {
 			return "/api/chats/:id/send"
 		}
@@ -181,6 +184,9 @@ func handleMessages(w http.ResponseWriter, r *http.Request) {
 	chatID := parts[0]
 	if len(parts) == 2 {
 		switch parts[1] {
+		case "pins":
+			handlePins(w, r, chatID)
+			return
 		case "send":
 			if r.Method != http.MethodPost {
 				methodNotAllowed(w, http.MethodPost)
@@ -227,10 +233,14 @@ func handleMessages(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"invalid pagination parameters"}`, http.StatusBadRequest)
 		return
 	}
-	if anchor == "oldestUnread" {
+	if anchor != "" {
 		messagesCtx, finishMessages := traceStart(r.Context(), "api.messages.query_anchor", map[string]any{"limit": limit})
-		messages, hasOlder, hasNewer, latestRevision, anchorMessageID, err := store.GetMessagesAnchoredAtOldestUnreadContext(messagesCtx, chatID, limit)
+		messages, hasOlder, hasNewer, latestRevision, anchorMessageID, err := store.messageWindow(messagesCtx, chatID, limit, anchor)
 		finishMessages(err)
+		if errors.Is(err, sql.ErrNoRows) {
+			writeJSONError(w, "Message unavailable", 404)
+			return
+		}
 		if err != nil {
 			log.Printf("[http] GET /api/chats/%s error: %v", chatID, err)
 			http.Error(w, `{"error":"failed to fetch messages"}`, http.StatusInternalServerError)
@@ -329,7 +339,7 @@ func messagePageParams(r *http.Request) (int, *messageCursor, *messageCursor, st
 	query := r.URL.Query()
 	anchor := ""
 	if values, ok := query["anchor"]; ok {
-		if len(values) != 1 || values[0] != "oldestUnread" {
+		if len(values) != 1 || (values[0] != "oldestUnread" && !(strings.HasPrefix(values[0], "message:") && len(values[0]) > 8 && len(values[0]) <= 256)) {
 			return 0, nil, nil, "", errors.New("invalid anchor")
 		}
 		anchor = values[0]
@@ -430,6 +440,7 @@ func afterTimeMessageCursor(message Message) *string {
 
 func handleSendMessage(w http.ResponseWriter, r *http.Request, chatID string) {
 	var body struct {
+		ReplyID      string `json:"replyToId"`
 		MediaID      string `json:"mediaId"`
 		Text         string `json:"text"`
 		ClientSendID string `json:"clientSendId"`
@@ -459,7 +470,9 @@ func handleSendMessage(w http.ResponseWriter, r *http.Request, chatID string) {
 	}
 	var message Message
 	var err error
-	if body.MediaID == "" {
+	if body.MediaID == "" && body.ReplyID != "" {
+		message, err = wa.sendOutgoing(r.Context(), chatID, body.Text, body.ClientSendID, nil, body.ReplyID)
+	} else if body.MediaID == "" {
 		message, err = wa.SendText(r.Context(), chatID, body.Text, body.ClientSendID)
 	} else {
 		attachment := takeAttachment(body.MediaID)
@@ -474,11 +487,13 @@ func handleSendMessage(w http.ResponseWriter, r *http.Request, chatID string) {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
 		defer cancel()
-		message, err = wa.sendOutgoing(ctx, chatID, body.Text, body.ClientSendID, attachment)
+		message, err = wa.sendOutgoing(ctx, chatID, body.Text, body.ClientSendID, attachment, body.ReplyID)
 	}
 	if err != nil {
 		log.Printf("[http] POST /api/chats/%s/send error: %v", chatID, err)
 		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			writeJSONError(w, "Message unavailable", 404)
 		case errors.Is(err, errInvalidChatID):
 			writeJSONError(w, "invalid chat ID", http.StatusBadRequest)
 		case errors.Is(err, errWAUnavailable):

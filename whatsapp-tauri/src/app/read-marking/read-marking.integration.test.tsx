@@ -396,3 +396,25 @@ test("failed reads keep their optimistic marker, retry, and do not set errors on
   await respond(2, 2);
   expect(current.messages[0].read).toBe(true);
 });
+
+test("sending a reply keeps the quote through acknowledgement and transmits raw formatting", async () => {
+  await render();
+  await open("a");
+  const quote = { id: "a-1", senderId: "sender", text: "1" };
+  const base = globalThis.fetch;
+  let acknowledge!: (response: Response) => void;
+  let body;
+  globalThis.fetch = (async (input, init) => {
+    if (!String(input).endsWith("/a/send")) return base(input, init);
+    body = JSON.parse(String(init?.body));
+    return new Promise<Response>(resolve => { acknowledge = resolve; });
+  }) as typeof fetch;
+  await act(async () => { expect(current.sendMessage("*hello*", quote)).toBe(true); });
+  expect(body).toMatchObject({ text: "*hello*", replyToId: "a-1" });
+  expect(current.messages.find(m => m.pending)?.quote).toEqual(quote);
+  await act(async () => acknowledge(Response.json({
+    id: "sent", senderId: "me", text: "*hello*", timestamp: "2026-01-02T00:00:00Z", isFromMe: true, status: "sent", quote,
+  })));
+  expect(current.messages.find(m => m.id === "sent")?.quote).toEqual(quote);
+  expect(current.messages.some(m => m.pending)).toBe(false);
+});

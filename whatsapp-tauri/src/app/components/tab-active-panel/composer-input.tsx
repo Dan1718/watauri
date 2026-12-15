@@ -1,4 +1,9 @@
-import { type KeyboardEvent as ReactKeyboardEvent, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { SmileyIcon } from "@phosphor-icons/react";
+import { Compartment, EditorState, Prec, Transaction } from "@codemirror/state";
+import { EditorView, keymap, placeholder } from "@codemirror/view";
+import { history, historyKeymap } from "@codemirror/commands";
+import { composerTheme, formatting, resetDraft, toggleStyle } from "./composer-editor";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { emojiData, findEmojiByShortcode, getEmojiShortcode, searchEmojiShortcodes } from "./composer-emoji";
 
 function EmojiPicker({ id, onSelect, onDismiss }: {
@@ -73,26 +78,20 @@ export default function ComposerInput({
   onChange: (text: string) => void;
 }) {
   const id = useId();
-  const input = useRef<HTMLInputElement>(null);
+  const empty = value === "";
+  const host = useRef<HTMLDivElement>(null);
+  const input = useRef<EditorView | null>(null);
+  const editable = useRef(new Compartment()).current;
+  const makeState = useRef<() => EditorState>(() => EditorState.create());
   const wrapper = useRef<HTMLDivElement>(null);
   const selection = useRef({ start: value.length, end: value.length });
-  const pendingCaret = useRef<number | null>(null);
+
   const [pickerOpen, setPickerOpen] = useState(false);
   const [focused, setFocused] = useState(false);
   const [composing, setComposing] = useState(false);
   const [dismissed, setDismissed] = useState(false);
   const [caret, setCaret] = useState<number | null>(null);
   const [active, setActive] = useState(0);
-
-  useLayoutEffect(() => {
-    input.current?.focus();
-  }, []);
-
-  useLayoutEffect(() => {
-    if (pendingCaret.current === null) return;
-    input.current?.setSelectionRange(pendingCaret.current, pendingCaret.current);
-    pendingCaret.current = null;
-  }, [value]);
 
   useEffect(() => {
     if (!pickerOpen) return;
@@ -115,26 +114,15 @@ export default function ComposerInput({
   const listId = `${id}-suggestions`;
   const pickerId = `${id}-picker`;
 
-  function trackSelection(field: HTMLInputElement) {
-    const start = field.selectionStart ?? field.value.length;
-    const end = field.selectionEnd ?? start;
-    selection.current = { start, end };
-    setCaret(start === end ? start : null);
-    setActive(0);
-  }
-
-  function insertEmoji(emoji: string, start: number, end: number, text = value) {
+  function insertEmoji(emoji: string, start: number, end: number) {
     if (readOnly) return;
-    const next = text.slice(0, start) + emoji + text.slice(end);
-    const position = start + emoji.length;
     setDismissed(true);
     setPickerOpen(false);
+    input.current?.dispatch({
+      changes: { from: start, to: end, insert: emoji },
+      selection: { anchor: start + emoji.length }, scrollIntoView: true,
+    });
     input.current?.focus();
-    selection.current = { start: position, end: position };
-    setCaret(position);
-    if (next === value) input.current?.setSelectionRange(position, position);
-    else pendingCaret.current = position;
-    onChange(next);
   }
 
   function dismissPicker() {
@@ -142,8 +130,8 @@ export default function ComposerInput({
     input.current?.focus();
   }
 
-  function handleKeyDown(event: ReactKeyboardEvent<HTMLInputElement>) {
-    if (event.nativeEvent.isComposing || !token || !selected) return;
+  function handleKeyDown(event: KeyboardEvent) {
+    if (event.isComposing || !token || !selected) return;
 
     switch (event.key) {
       case "ArrowDown":
@@ -164,6 +152,98 @@ export default function ComposerInput({
     }
   }
 
+  const callbacks = useRef({ onChange, handleKeyDown });
+  useLayoutEffect(() => { callbacks.current = { onChange, handleKeyDown }; });
+
+  useLayoutEffect(() => {
+    const extensions = [
+      history(), formatting, composerTheme, EditorView.lineWrapping, placeholder("Type a message"),
+      editable.of(EditorView.editable.of(true)),
+      keymap.of([
+        { key: "Mod-b", run: toggleStyle("*") },
+        { key: "Mod-i", run: toggleStyle("_") },
+        { key: "Mod-Shift-x", run: toggleStyle("~") },
+        { key: "Mod-Shift-m", run: toggleStyle("```") },
+        ...historyKeymap,
+      ]),
+      Prec.highest(EditorView.domEventHandlers({
+        keydown(event, view) {
+          if (event.isComposing || view.composing || event.keyCode === 229) return false;
+          callbacks.current.handleKeyDown(event);
+          if (event.defaultPrevented) return true;
+          if (event.key !== "Enter") return false;
+          if (event.shiftKey) view.dispatch(view.state.replaceSelection("\n"), { scrollIntoView: true });
+          else view.dom.closest("form")?.requestSubmit();
+          return true;
+        },
+        compositionstart() { setComposing(true); },
+        compositionend() { setComposing(false); },
+      })),
+      EditorState.transactionFilter.of(tr => {
+        if (!tr.isUserEvent("input.type") || tr.isUserEvent("input.type.compose") ||
+          tr.newDoc.length !== tr.startState.doc.length + 1 || !tr.newSelection.main.empty) return tr;
+        const pos = tr.newSelection.main.head;
+        if (tr.newDoc.sliceString(Math.max(0, pos - 1), pos) !== ":") return tr;
+        const match = getEmojiShortcode(tr.newDoc.toString(), pos);
+        const emoji = match?.closed && findEmojiByShortcode(match.query);
+        if (!match || !emoji) return tr;
+        return [tr, { sequential: true, changes: { from: match.start, to: match.end, insert: emoji },
+          selection: { anchor: match.start + emoji.length } }];
+      }),
+      EditorView.updateListener.of(update => {
+        if (update.focusChanged) setFocused(update.view.hasFocus);
+        if (!update.docChanged && !update.selectionSet && !update.focusChanged) return;
+        const { from, to } = update.state.selection.main;
+        selection.current = { start: from, end: to };
+        setCaret(from === to ? from : null);
+        setActive(0);
+        if (update.docChanged) {
+          setDismissed(false);
+          callbacks.current.onChange(update.state.doc.toString());
+        }
+      }),
+    ];
+    makeState.current = () => EditorState.create({ extensions });
+    const view = new EditorView({ parent: host.current!, state: makeState.current() });
+    input.current = view;
+    view.focus();
+    return () => { input.current = null; view.destroy(); };
+  }, [editable]);
+
+  useLayoutEffect(() => {
+    const view = input.current!;
+    if (view.state.doc.toString() === value) return;
+    if (!value) {
+      resetDraft(view, makeState.current());
+      selection.current = { start: 0, end: 0 };
+      setCaret(0);
+    } else {
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: value },
+        selection: { anchor: value.length }, annotations: Transaction.addToHistory.of(false) });
+    }
+  }, [value]);
+
+  useLayoutEffect(() => {
+    const view = input.current!;
+    view.dispatch({ effects: editable.reconfigure([EditorView.editable.of(!readOnly), EditorState.readOnly.of(readOnly)]) });
+  }, [editable, readOnly, empty]);
+
+  useLayoutEffect(() => {
+    const field = input.current!.contentDOM;
+    field.setAttribute("data-composer", "");
+    field.setAttribute("role", "combobox");
+    field.setAttribute("aria-label", "Message");
+    field.setAttribute("aria-autocomplete", "list");
+    field.setAttribute("aria-expanded", String(Boolean(selected)));
+    if (selected) {
+      field.setAttribute("aria-controls", listId);
+      field.setAttribute("aria-activedescendant", `${listId}-${active}`);
+    } else {
+      field.removeAttribute("aria-controls");
+      field.removeAttribute("aria-activedescendant");
+    }
+  });
+
   return (
     <div
       ref={wrapper}
@@ -176,47 +256,7 @@ export default function ComposerInput({
         }
       }}
     >
-      <input
-        ref={input}
-        role="combobox"
-        aria-label="Message"
-        aria-autocomplete="list"
-        aria-controls={selected ? listId : undefined}
-        aria-expanded={Boolean(selected)}
-        aria-activedescendant={selected ? `${listId}-${active}` : undefined}
-        className="h-11 w-full rounded-full bg-[#242626] py-2 pl-12 pr-3 text-base text-white caret-green-400 outline-none placeholder:text-white/60"
-        placeholder="Type a message"
-        value={value}
-        readOnly={readOnly}
-        onFocus={(event) => {
-          setFocused(true);
-          trackSelection(event.currentTarget);
-        }}
-        onBlur={() => setFocused(false)}
-        onSelect={(event) => trackSelection(event.currentTarget)}
-        onCompositionStart={() => setComposing(true)}
-        onCompositionEnd={(event) => {
-          setComposing(false);
-          trackSelection(event.currentTarget);
-        }}
-        onKeyDown={handleKeyDown}
-        onChange={(event) => {
-          const field = event.currentTarget;
-          trackSelection(field);
-          setDismissed(false);
-          const shortcode = !composing && field.selectionStart === field.selectionEnd
-            ? getEmojiShortcode(field.value, field.selectionStart ?? field.value.length)
-            : null;
-          const emoji = shortcode?.closed ? findEmojiByShortcode(shortcode.query) : undefined;
-          // Only convert a completed shortcode when the closing colon was just entered.
-          if (shortcode && emoji && field.value.length === value.length + 1
-            && field.value.slice(0, shortcode.end - 1) + field.value.slice(shortcode.end) === value) {
-            insertEmoji(emoji, shortcode.start, shortcode.end, field.value);
-          } else {
-            onChange(field.value);
-          }
-        }}
-      />
+      <div ref={host} className="min-w-0 pl-12 pr-3" />
       <button
         type="button"
         aria-label={pickerOpen ? "Close emoji picker" : "Open emoji picker"}
@@ -224,14 +264,14 @@ export default function ComposerInput({
         aria-haspopup="dialog"
         aria-expanded={pickerOpen}
         aria-controls={pickerOpen ? pickerId : undefined}
-        className={`absolute left-1 top-1/2 grid size-8 -translate-y-1/2 cursor-pointer place-items-center rounded-full hover:text-[#00a884] focus-visible:outline-[#00a884] ${pickerOpen ? "text-[#00a884]" : "text-white"}`}
+        className={`absolute left-1 bottom-1.5 grid size-8 cursor-pointer place-items-center rounded-full hover:text-[#00a884] focus-visible:outline-[#00a884] ${pickerOpen ? "text-[#00a884]" : "text-white"}`}
         onClick={() => {
           setDismissed(true);
           setPickerOpen(!pickerOpen);
           if (pickerOpen) input.current?.focus();
         }}
       >
-        <span aria-hidden="true" className="material-symbols-outlined !text-[24px]">mood</span>
+        <SmileyIcon size={22} />
       </button>
       {pickerOpen ? (
         <EmojiPicker

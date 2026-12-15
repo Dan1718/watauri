@@ -1,3 +1,6 @@
+import PinIcon from "./pin-icon";
+import { formatText } from "./formatted-text";
+import { QuotePreview, useActions, MessageMenu, getContactColor } from "./message-actions";
 import { MediaPreview } from "./media";
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -6,14 +9,6 @@ import { Message } from "@/app/context/chats-provider";
 import { formatTime } from "@/app/utils";
 import MessageStatusIcon from "../message-status-icon";
 import Profile from "../profile";
-
-const senderColors = [
-  "text-pink-400",
-  "text-sky-300",
-  "text-teal-300",
-  "text-amber-300",
-  "text-green-300",
-];
 
 const supportedTlds = new Set([
   "ai", "app", "asia", "au", "biz", "blog", "ca", "cc", "cloud", "co", "com", "dev", "edu",
@@ -60,12 +55,6 @@ export function getMessageHref(text: string) {
   if (/^https?:\/\//i.test(text)) return text;
   const tld = text.split(/[/:?#]/)[0].split(".").pop()?.toLowerCase();
   return tld && supportedTlds.has(tld) ? `https://${text}` : null;
-}
-
-function getContactColor(contactId: string) {
-  let hash = 0;
-  for (const character of contactId) hash = (hash * 31 + character.charCodeAt(0)) >>> 0;
-  return senderColors[hash % senderColors.length];
 }
 
 function AttachmentDownload({ chatJid, id, filename, mediaType }: {
@@ -128,65 +117,78 @@ export default function ChatMessage({
   showSender: boolean;
   blueTickEnabled: boolean;
 }) {
-  const textParts = splitMessageContent(message.message, mentionTargets, resolveLegacyMention);
+  const actions = useActions();
+  let mentionOffset = 0;
   const bubble = (
     <div
+      onDoubleClick={event => {
+        if (!(event.target as Element).closest("button,a") && !message.pending) actions?.reply(message);
+      }}
       data-unread-message-id={isUnreadInbound(message) ? message.id : undefined}
-      className={`min-w-0 rounded-lg px-2.5 py-1.5 shadow-sm ${
-        message.isSentFromUser ? "bg-[#144D37]" : "bg-[#242626]"
+      className={`group/bubble relative min-w-0 rounded-[8px] px-[9px] py-1.5 shadow-sm ${
+        message.isSentFromUser ? "bg-[#144D37]" : "bg-[#252727]"
       }`}
     >
+      <MessageMenu message={message} />
       {isGroup && !message.isSentFromUser && showSender ? (
         <p className={`mb-1 text-sm font-medium ${getContactColor(message.contactId)}`}>
           {senderName}
         </p>
       ) : null}
+      {message.quote && <button type="button" className="mb-1 -mx-1 block w-[calc(100%+8px)] text-left" onClick={() => actions?.jump(message.quote!.id)}>
+        <QuotePreview quote={message.quote} />
+      </button>}
       {message.mediaType ? (
         <AttachmentDownload key={message.id} chatJid={message.chatJid} id={message.id}
           filename={message.attachmentName} mediaType={message.mediaType} />
       ) : null}
       <div className="flex min-w-0 max-w-full items-end justify-between gap-2">
-        <p className="min-w-0 whitespace-pre-wrap break-words text-[15px] leading-[22px] text-white">
-          {textParts.map((part, index) => {
-            if (part.type === "mention") {
-              return (
-                <button
-                  aria-label={`Open chat with ${part.target.name ?? part.fallbackText}`}
-                  className="cursor-pointer text-[#53bdeb] hover:underline"
-                  key={index}
-                  onClick={() => onOpenMention(part.target.jid)}
-                  style={{ color: "#53bdeb" }}
-                  type="button"
-                >
-                  @{part.target.name ?? part.fallbackText.slice(1)}
-                </button>
-              );
-            }
-            const href = getMessageHref(part.text);
-            return href ? (
-              <a
-                className="hover:opacity-80"
-                href={href}
-                key={index}
-                rel="noreferrer"
-                target="_blank"
-              >
-                <span style={{ borderBottom: "1px solid currentColor", paddingBottom: "1px" }}>
-                  {part.text}
-                  <span
-                    aria-hidden="true"
-                    className="material-symbols-outlined ml-0.5 align-middle !text-[14px]"
-                    style={{ fontVariationSettings: '"FILL" 0, "wght" 600, "GRAD" 0, "opsz" 24' }}
+        <p className="min-w-0 whitespace-pre-wrap break-words text-[14px] leading-5 text-white">
+          {formatText(message.message, false, text => {
+            const textParts = splitMessageContent(text, mentionTargets?.slice(mentionOffset), resolveLegacyMention);
+            mentionOffset += textParts.filter(part => part.type === "mention").length;
+            return textParts.map((part, index) => {
+              if (part.type === "mention") {
+                return (
+                  <button
+                    aria-label={`Open chat with ${part.target.name ?? part.fallbackText}`}
+                    className="cursor-pointer text-[#53bdeb] hover:underline"
+                    key={index}
+                    onClick={() => onOpenMention(part.target.jid)}
+                    style={{ color: "#53bdeb" }}
+                    type="button"
                   >
-                    arrow_outward
+                    @{part.target.name ?? part.fallbackText.slice(1)}
+                  </button>
+                );
+              }
+              const href = getMessageHref(part.text);
+              return href ? (
+                <a
+                  className="hover:opacity-80"
+                  href={href}
+                  key={index}
+                  rel="noreferrer"
+                  target="_blank"
+                >
+                  <span style={{ borderBottom: "1px solid currentColor", paddingBottom: "1px" }}>
+                    {part.text}
+                    <span
+                      aria-hidden="true"
+                      className="material-symbols-outlined ml-0.5 align-middle !text-[14px]"
+                      style={{ fontVariationSettings: '"FILL" 0, "wght" 600, "GRAD" 0, "opsz" 24' }}
+                    >
+                      arrow_outward
+                    </span>
                   </span>
-                </span>
-                <span className="sr-only"> (opens in a new tab)</span>
-              </a>
-            ) : part.text;
+                  <span className="sr-only"> (opens in a new tab)</span>
+                </a>
+              ) : part.text;
+            });
           })}
         </p>
-        <p className="shrink-0 text-xs text-white/60">{formatTime(message.timestamp)}</p>
+        {actions?.pins.some(pin => pin.id === message.id) && <PinIcon label="Pinned" size={14} className="-mr-1" />}
+        <p className="shrink-0 text-[11px] text-white/60">{formatTime(message.timestamp)}</p>
         <MessageStatusIcon
           isSentFromUser={message.isSentFromUser}
           read={message.read}

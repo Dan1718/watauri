@@ -1085,7 +1085,7 @@ func (wa *WAManager) SendText(ctx context.Context, chatID, text, clientSendID st
 	return wa.sendOutgoing(ctx, chatID, text, clientSendID, nil, "")
 }
 
-func (wa *WAManager) sendOutgoing(ctx context.Context, chatID, text, clientSendID string, attachment *stagedAttachment, replyID string) (Message, error) {
+func (wa *WAManager) sendOutgoing(ctx context.Context, chatID, text, clientSendID string, attachment *stagedAttachment, replyID string, mentions ...string) (Message, error) {
 	to, err := types.ParseJID(chatID)
 	if err != nil {
 		return Message{}, fmt.Errorf("%w: %v", errInvalidChatID, err)
@@ -1113,7 +1113,7 @@ func (wa *WAManager) sendOutgoing(ctx context.Context, chatID, text, clientSendI
 		Timestamp:     time.Now().UTC().Format(time.RFC3339Nano),
 		Status:        "sent",
 		IsFromMe:      true,
-		MentionedJIDs: []string{},
+		MentionedJIDs: append([]string{}, mentions...),
 	}
 	wire := &waE2E.Message{Conversation: proto.String(text)}
 	if replyID != "" {
@@ -1132,8 +1132,8 @@ func (wa *WAManager) sendOutgoing(ctx context.Context, chatID, text, clientSendI
 			message.AttachmentName = attachment.name
 		}
 	}
-	if message.Quote != nil {
-		attachReply(wire, message.Quote)
+	if message.Quote != nil || len(mentions) > 0 {
+		attachMessageContext(wire, message.Quote, mentions)
 	}
 	return wa.dispatchOutgoing(ctx, message, func() (whatsmeow.SendResponse, error) {
 		return client.SendMessage(ctx, to, wire, whatsmeow.SendRequestExtra{ID: id})

@@ -34,14 +34,20 @@ export function splitMessageContent(
   message: string,
   mentionTargets?: MentionTarget[],
   resolveLegacyMention?: (identifier: string) => MentionTarget | undefined,
+  fullText = message,
 ): MessageContentPart[] {
   let mentionIndex = 0;
   const parts = splitMessageText(message).flatMap((part, partIndex): MessageContentPart[] => {
     if (partIndex % 2 !== 0 || (!mentionTargets?.length && !resolveLegacyMention)) return [{ type: "text", text: part }];
     return part.split(/((?<![\w@])@\+?[\d*•∙.…-]*[\d*•∙…])/gu).map((segment, segmentIndex) => {
       if (segmentIndex % 2 === 0) return { type: "text", text: segment };
-      const metadataTarget = mentionTargets?.[mentionIndex++];
       const identifier = segment.slice(1);
+      const next = mentionTargets?.[mentionIndex];
+      // A typed number before a selected member must not consume that member's metadata.
+      const expected = next?.jid.split("@")[0];
+      const skip = expected && /^\d+$/.test(identifier) && expected !== identifier &&
+        fullText.includes("@" + expected);
+      const metadataTarget = skip ? undefined : mentionTargets?.[mentionIndex++];
       const target = metadataTarget ?? (/^\+?\d+$/.test(identifier) ? resolveLegacyMention?.(identifier) : undefined);
       return target
         ? { type: "mention", target, fallbackText: segment }
@@ -145,8 +151,10 @@ export default function ChatMessage({
       <div className="flex min-w-0 max-w-full items-end justify-between gap-2">
         <p className="min-w-0 whitespace-pre-wrap break-words text-[14px] leading-5 text-white">
           {formatText(message.message, false, text => {
-            const textParts = splitMessageContent(text, mentionTargets?.slice(mentionOffset), resolveLegacyMention);
-            mentionOffset += textParts.filter(part => part.type === "mention").length;
+            const textParts = splitMessageContent(text, mentionTargets?.slice(mentionOffset), resolveLegacyMention, message.message);
+            for (const part of textParts) {
+              if (part.type === "mention" && part.target === mentionTargets?.[mentionOffset]) mentionOffset++;
+            }
             return textParts.map((part, index) => {
               if (part.type === "mention") {
                 return (

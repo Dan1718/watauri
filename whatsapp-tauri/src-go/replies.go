@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"regexp"
+	"strings"
 
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
@@ -58,7 +60,36 @@ func (s *UserDataStore) messageTarget(ctx context.Context, chat, id string) (*Qu
 	return q, err
 }
 
-func attachReply(m *waE2E.Message, q *Quote) {
+var mentionToken = regexp.MustCompile(`@[0-9]+`)
+
+func validMentions(chat, text string, mentions []string) bool {
+	if len(mentions) == 0 {
+		return true
+	}
+	if !strings.HasSuffix(chat, "@g.us") {
+		return false
+	}
+	i := 0
+	for _, token := range mentionToken.FindAllString(text, -1) {
+		jid := mentions[i]
+		normalized, err := normalizeParticipantJID(jid)
+		if err != nil || normalized != jid {
+			return false
+		}
+		if strings.SplitN(jid, "@", 2)[0] == token[1:] {
+			i++
+			if i == len(mentions) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func replyContext(q *Quote) *waE2E.ContextInfo {
+	if q == nil {
+		return &waE2E.ContextInfo{}
+	}
 	sender := q.SenderID
 	if jid, err := types.ParseJID(sender); err == nil {
 		sender = jid.ToNonAD().String()
@@ -76,7 +107,12 @@ func attachReply(m *waE2E.Message, q *Quote) {
 	default:
 		original.Conversation = &q.Text
 	}
-	c := &waE2E.ContextInfo{StanzaID: proto.String(q.ID), Participant: &sender, QuotedMessage: original}
+	return &waE2E.ContextInfo{StanzaID: proto.String(q.ID), Participant: &sender, QuotedMessage: original}
+}
+
+func attachMessageContext(m *waE2E.Message, q *Quote, mentions []string) {
+	c := replyContext(q)
+	c.MentionedJID = mentions
 	switch {
 	case m.ImageMessage != nil:
 		m.ImageMessage.ContextInfo = c

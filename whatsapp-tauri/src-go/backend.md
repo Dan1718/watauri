@@ -315,6 +315,8 @@ Sends and persists a text message or a single attachment to a chat.
 }
 ```
 
+For group mentions, send `mentionedJids` in the same order as the selected mentions in `text`. For example, `{"text":"Hi @123 and @456","mentionedJids":["123@s.whatsapp.net","456@lid"]}`. Each selected member contributes an entry, including repeated mentions. Plain text without metadata sends no mention notifications. The API validates group scope, JID syntax and ordered numeric tokens. The client selects members from the group roster. Text, replies and attachment captions share the same WhatsApp context and stored mention metadata.
+
 Include `replyToId` on text or attachment sends to reply. The backend resolves the original from the same chat and constructs WhatsApp quote metadata. A missing target returns HTTP 404. Formatting markers remain in the text sent to WhatsApp and stored locally. The frontend renders them.
 
 `clientSendId` is an optional client-generated correlation ID. When supplied, the send response and the post-commit `message` invalidation include it so the frontend can reconcile its optimistic message with the WhatsApp message ID.

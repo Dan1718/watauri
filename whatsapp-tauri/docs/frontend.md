@@ -1,0 +1,38 @@
+# Chat frontend flows
+
+The [current chat](../src/app/components/tab-active-panel/current-chat.tsx) hosts the chat header, message list and composer. The header menu acts on the chat. The chevron inside a message bubble acts on that message.
+
+## Mention a group member
+
+1. In a group, type `@` at the start of a word. Search the loaded roster by name or phone number. The picker shows avatars and available phone numbers to distinguish people with similar names.
+2. Click a member or use ↑ and ↓ followed by Enter or Tab. While a suggestion is active, Enter selects it. Escape closes the suggestions and keeps the draft.
+3. The selected name appears in blue. Repeat to mention more people. Editing inside a selected name converts it to plain text. Select the member again to restore the mention.
+4. Press Enter to send or Shift+Enter for a new line. Mentions work in text messages, replies and attachment captions that support text. Direct chats do not show the group picker.
+
+### How the draft reaches WhatsApp
+
+- [ComposerInput](../src/app/components/tab-active-panel/composer-input.tsx) receives the current group's contacts and the user's identity. The picker uses the local roster, so a missing participant may need to sync first.
+- [Mention tracking](../src/app/components/tab-active-panel/composer-mentions.ts) stores each selected member's WhatsApp identifier (JID) and character range in CodeMirror. Edits before a name shift its range. Undo restores the previous mention state. The sender never looks up a recipient by display name.
+- On submit, the composer replaces selected labels with numeric tokens and collects JIDs in text order. For example, selecting Maya twice can produce `Hi @123, thanks @123` with `mentionedJids` equal to `["123@lid", "123@lid"]`. Typing a name alone adds no mention metadata.
+- [CurrentChatProvider](../src/app/context/current-chat-provider.tsx) includes the IDs on the pending text bubble. [The API client](../src/app/backend.ts) sends them with text or a staged attachment and includes `replyToId` when replying. See the [backend send contract](../src-go/backend.md#post-apichatsidsend).
+- [ChatMessage](../src/app/components/tab-active-panel/chat-message.tsx) resolves saved names and participant aliases when rendering the message. Clicking a resolved mention opens that person's chat.
+
+## Select and download media
+
+1. Open **⋮ → Select media** in the [chat header](../src/app/components/tab-active-panel/contact-header.tsx). The conversation normally has no selection toolbar.
+2. Check the attachments to save. The toolbar shows the count and enables **Download** once at least one item is selected.
+3. Choose **Download** and follow the desktop save prompt, or choose **Cancel** to leave selection mode. Switching chats clears the selection.
+4. [MediaSelection](../src/app/components/tab-active-panel/media.tsx) shows progress and results. **Retry failed** resubmits only failed files. **Dismiss** clears the result. A download status can remain visible after selection ends.
+
+## Message actions and navigation
+
+Hover over a bubble or focus its action button with the keyboard. The chevron stays in the upper-right corner with a transparent background. The message remains at full contrast.
+
+- **Reply** or double-click the bubble to quote it. Cancel with the × button or Escape. If suggestions are open, dismiss those first. Switching chats clears the reply.
+- **Copy** copies the message text, including formatting markers.
+- **Pin** opens the duration picker for 24 hours, 7 days or 30 days. The default is 7 days. Use **Unpin** on a pinned message. The banner shows the active pin and lets you cycle through multiple pins.
+- Click a quote or pinned banner to jump to and highlight its original. If needed, the frontend requests a page around the message ID. A missing original leaves the stored quote readable.
+
+## Inline formatting
+
+The composer styles text as you type and dims recognized delimiters. Sent messages hide those delimiters. Use `*bold*`, `_italic_`, `~strikethrough~`, single backticks for inline code or triple backticks for monospace. Start lines with `- ` or `* ` for bullets, `1. ` for numbered items or `> ` for a block quote. A block quote does not link to another message.

@@ -11,7 +11,7 @@ const Selection = createContext<{
   toggle: (item: Item) => void;
 } | null>(null);
 
-export function MediaSelection({ chatId, children }: { chatId: string; children: ReactNode }) {
+export function MediaSelection({ chatId, children, header }: { chatId: string; children: ReactNode; header: (start?: () => void) => ReactNode }) {
   const [items, setItems] = useState<Item[] | null>(null);
   const [batch, setBatch] = useState<Batch | null>(null);
   useEffect(() => setItems(null), [chatId]);
@@ -36,7 +36,8 @@ export function MediaSelection({ chatId, children }: { chatId: string; children:
       ? items.filter(i => i.messageId !== item.messageId) : [...items, item]),
   } : null;
   return <Selection.Provider value={selection}>
-    <div className="flex flex-wrap items-center justify-end gap-3 bg-[#242626] px-4 py-1 text-sm text-white">
+    {header(items || batch?.running ? undefined : () => setItems([]))}
+    {(items || batch) && <div className="flex flex-wrap items-center justify-end gap-3 bg-[#242626] px-4 py-1 text-sm text-white">
       {batch && <div className="mr-auto max-h-32 overflow-auto" role="status">
         {batch.error ?? (batch.running ? `Downloading ${batch.results.length} of ${batch.items.length}…`
           : `${batch.results.length - failed.length} saved · ${failed.length} failed`)}
@@ -48,12 +49,12 @@ export function MediaSelection({ chatId, children }: { chatId: string; children:
           <button className="ml-3" onClick={() => setBatch(null)}>Dismiss</button>
         </>}
       </div>}
-      {!batch?.running && (items ? <>
+      {!batch?.running && items && <>
         <span>{items.length} selected</span>
         <button className="text-emerald-300 disabled:opacity-40" disabled={!items.length} onClick={() => void save(chatId, items)}>Download</button>
         <button onClick={() => setItems(null)}>Cancel</button>
-      </> : <button className="text-emerald-300" onClick={() => setItems([])}>Select media</button>)}
-    </div>
+      </>}
+    </div>}
     {children}
   </Selection.Provider>;
 }

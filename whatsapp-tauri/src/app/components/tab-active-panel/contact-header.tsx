@@ -1,18 +1,21 @@
+import { useRef } from "react";
 import { useCurrentChat } from "@/app/hooks/use-current-chat";
 import { resolveContactDisplayName } from "@/app/utils";
 import Profile from "../profile";
 import {
-  CaretDownIcon,
+  CaretDownIcon, DotsThreeVerticalIcon, ImagesIcon,
   InfoIcon,
   UsersThreeIcon,
   VideoCameraIcon,
 } from "@phosphor-icons/react";
 import TooltipWrapper from "../tooltip-wrapper";
 
-export default function ContactHeader({ infoOpen, onToggleInfo }: {
+export default function ContactHeader({ infoOpen, onToggleInfo, onSelectMedia }: {
+  onSelectMedia?: () => void;
   infoOpen: boolean;
   onToggleInfo: () => void;
 }) {
+  const menu = useRef<HTMLDivElement>(null);
   const { contact, group } = useCurrentChat();
 
   const renderContactStatus = () => {
@@ -41,6 +44,26 @@ export default function ContactHeader({ infoOpen, onToggleInfo }: {
         >
           <InfoIcon className="size-5" weight="bold" />
         </button>
+        {onSelectMedia && <>
+          <button type="button" aria-label="Chat options" aria-haspopup="menu"
+            className="rounded-full p-2 text-white hover:bg-white/10"
+            onClick={event => {
+              const rect = event.currentTarget.getBoundingClientRect();
+              const popup = menu.current!;
+              popup.style.top = rect.bottom + 4 + "px";
+              popup.style.right = window.innerWidth - rect.right + "px";
+              popup.togglePopover();
+              if (popup.matches(":popover-open")) popup.querySelector("button")?.focus();
+            }}>
+            <DotsThreeVerticalIcon size={22} weight="bold" />
+          </button>
+          <div ref={menu} popover="auto" role="menu" className="fixed inset-auto m-0 rounded-xl bg-[#292b2b] p-1.5 text-sm text-white shadow-xl">
+            <button type="button" role="menuitem" className="flex w-44 items-center gap-3 rounded-lg px-3 py-2.5 hover:bg-white/10 focus-visible:bg-white/10"
+              onClick={() => { menu.current?.hidePopover(); onSelectMedia(); }}>
+              <ImagesIcon size={20} />Select media
+            </button>
+          </div>
+        </>}
       </section>
     );
   };

@@ -102,7 +102,7 @@ export function MessageActions({ chat, canSend, children }: { chat: string; canS
     if (!quote) return;
     document.querySelector<HTMLElement>("[data-composer]")?.focus();
     const cancel = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !event.defaultPrevented && !document.querySelector('dialog[open], [role="menu"]:popover-open')) {
+      if (event.key === "Escape" && !event.defaultPrevented && !document.querySelector('[data-composer][aria-expanded="true"]') && !document.querySelector('dialog[open], [role="menu"]:popover-open')) {
         event.preventDefault();
         setQuote(undefined);
       }
@@ -184,7 +184,7 @@ export function MessageMenu({ message }: { message: Message }) {
   return (
     <div className="absolute right-0 top-0 z-10">
       <button type="button" aria-label="Message actions" aria-haspopup="menu"
-        className={`pointer-events-none flex h-8 w-11 justify-end rounded-tr-lg bg-gradient-to-l from-55% to-transparent pr-1 pt-0.5 text-white/70 opacity-0 transition-opacity group-hover/bubble:pointer-events-auto group-hover/bubble:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100 ${message.isSentFromUser ? "from-[#144D37]" : "from-[#252727]"}`}
+        className="pointer-events-none flex h-8 w-11 justify-end rounded-tr-lg pr-1 pt-0.5 text-white/70 opacity-0 transition-opacity group-hover/bubble:pointer-events-auto group-hover/bubble:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100"
         onClick={event => toggleMenu(menu.current!, event.currentTarget)}><CaretDownIcon size={16} /></button>
       <div ref={menu} popover="auto" role="menu" className={menuStyle}
         onClick={() => { if (menu.current?.matches(":popover-open")) menu.current.hidePopover(); }}>

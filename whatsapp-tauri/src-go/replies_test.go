@@ -15,7 +15,7 @@ func TestReplyWireAndHistory(t *testing.T) {
 	newTestStore(t)
 	q := &Quote{ID: "original", SenderID: "100@s.whatsapp.net", MediaType: "image", Text: "*photo*"}
 	for _, m := range []*waE2E.Message{{Conversation: proto.String("reply")}, {AudioMessage: &waE2E.AudioMessage{}}, {ImageMessage: &waE2E.ImageMessage{}}, {VideoMessage: &waE2E.VideoMessage{}}, {DocumentMessage: &waE2E.DocumentMessage{}}} {
-		attachReply(m, q)
+		attachMessageContext(m, q, nil)
 		if got := extractQuote(m); got == nil || *got != *q || m.Conversation != nil {
 			t.Fatalf("reply metadata = %+v", got)
 		}
@@ -108,5 +108,25 @@ func TestHistoryBackfillsQuoteAndPreservesReadState(t *testing.T) {
 	_, page := getMessagePage(t, "/api/chats/c1")
 	if len(page.Messages) != 1 || page.Messages[0].Unread || page.Messages[0].Quote == nil || page.Messages[0].Quote.ID != "q" {
 		t.Fatalf("%+v", page.Messages)
+	}
+}
+
+func TestOutgoingMentionContext(t *testing.T) {
+	ids := []string{"123@lid", "456@s.whatsapp.net"}
+	text := "Hello @123 and @456"
+	if !validMentions("1@g.us", text, ids) || validMentions("123@lid", text, ids) || validMentions("1@g.us", "@456 @123", ids) || validMentions("1@g.us", text, []string{"123@g.us"}) {
+		t.Fatal("mention validation")
+	}
+	for _, wire := range []*waE2E.Message{{Conversation: &text}, {ImageMessage: &waE2E.ImageMessage{Caption: &text}}, {DocumentMessage: &waE2E.DocumentMessage{Caption: &text}}, {VideoMessage: &waE2E.VideoMessage{Caption: &text}}} {
+		attachMessageContext(wire, &Quote{ID: "original", Text: "Hi", SenderID: ids[0]}, ids)
+		got := extractMentionedJIDs(wire)
+		if len(got) != 2 || got[0] != ids[0] || got[1] != ids[1] || extractQuote(wire).ID != "original" {
+			t.Fatalf("missing context %v", got)
+		}
+	}
+	wire := &waE2E.Message{Conversation: &text}
+	attachMessageContext(wire, nil, ids)
+	if wire.GetExtendedTextMessage().GetText() != text || extractQuote(wire) != nil || len(extractMentionedJIDs(wire)) != 2 {
+		t.Fatal("standalone mentions")
 	}
 }

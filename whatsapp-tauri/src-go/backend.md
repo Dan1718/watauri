@@ -764,11 +764,11 @@ These are common statuses, not an exhaustive mapping. For example, invalid curso
 - Group metadata is populated from joined-group sync, available history-sync conversation fields, and live group-info events, and exposed as the nested `groupMetadata` field on group chats.
 - Partial history/live updates preserve metadata fields omitted from the incoming payload.
 
-1. **Phase 3** — SQLite schema, event persistence, real chat/message queries, and SSE invalidations are implemented in part. History sync is partial.
+1. **Phase 3** — SQLite schema, event persistence, real chat/message queries, and SSE invalidations are implemented in part. History sync batches SQLite writes. Historical coverage and group roster reconciliation remain partial.
 
-2. **Phase 4** — Text sending and read receipts are implemented. Attachment upload and on-demand download are implemented. Typing and archive/star are pending.
+2. **Phase 4** — Text sending and read receipts are implemented. Attachment upload and on-demand download are implemented. Users can send, replace and remove their own reactions. Incoming reactions, typing and archive/star are pending.
 
-3. **Phase 5** — FTS5 storage/query code exists, but there is no search HTTP endpoint; custom groups and bulk actions are not implemented.
+3. **Phase 5** — FTS5 storage/query code exists, but there is no search HTTP endpoint. Desktop bulk downloads use individual attachment requests. Custom groups and general bulk APIs remain pending.
 
 ## Catch-up diagnostics
 

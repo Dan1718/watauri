@@ -23,19 +23,21 @@ See [Chat frontend flows](./whatsapp-tauri/docs/frontend.md) for composer, messa
 | Local SQLite storage | done | Stores chats and messages locally |
 | Chat list | done | Loaded from local database |
 | Message history view | done | Opens stored messages for a chat |
-| History sync persistence | in-progress | Backfills historical chats and messages after pairing; batching is planned for large syncs |
-| Contact names | in-progress | Saved names, push names, and LID/phone display fallback are being wired into backend chat/contact display |
+| History sync persistence | in-progress | Batched writes store conversations and parseable messages. The client shows sync progress, but history can be incomplete. |
+| Contact names | in-progress | Prefer saved names, then usable push names, then phone numbers. Sync coverage varies. |
 | Contact and group avatars | done | Picture IDs and images are stored locally; the API returns opaque local asset URLs and refreshes on picture events |
-| Group metadata | in-progress | Group names and metadata are persisted; complete live metadata coverage remains in progress |
-| Group participants | in-progress | Joined-group sync persists participants; history-sync extraction and live updates remain incomplete |
+| Group metadata | in-progress | Names, topics and community links update live. Some metadata remains incomplete. |
+| Group participants | in-progress | The client shows members and roles. Live changes update local records. History adds missing members, but snapshots do not prune absent members. |
 | Communities | planned | Support WhatsApp community parent groups and related announcement/subgroup metadata |
 | Community subgroups | planned | Display linked community groups and parent/subgroup relationships when available |
 | Send text messages | done | Composer endpoint and whatsmeow send path |
 | Group mentions | done | Search group members with `@` in messages, replies and captions |
 | Message replies | done | Quote messages and jump to the original |
+| Emoji | done | Pick emoji or use shortcodes in the composer. |
+| Message reactions | in-progress | Send, replace or remove your own reaction. Incoming reactions are pending. |
 | Inline formatting | done | Preview WhatsApp formatting in the composer |
 | Message pagination | done | Cursor pagination avoids loading entire chats at once |
-| Real-time updates | planned | Server-Sent Events for new messages, receipt changes, chat metadata updates, and sync progress |
+| Real-time updates | done | Server-Sent Events trigger chat and message refreshes. |
 | Read receipts | done | Opening a chat can mark inbound messages read locally and send WhatsApp read receipts; endpoint supports a `sendReceipt` privacy flag |
 | Typing indicators | planned | Risky: protocol-sensitive behavior |
 | Attachments | done | Send and download supported attachments |
@@ -44,12 +46,12 @@ See [Chat frontend flows](./whatsapp-tauri/docs/frontend.md) for composer, messa
 
 | Feature | Status | Notes |
 | ------- | ------ | ----- |
-| Desktop notifications | planned | Native notifications for incoming messages |
-| Keyboard shortcuts | planned | Faster desktop navigation |
-| Fast startup from local cache | planned | Load local data before remote sync |
+| Desktop notifications | done | Native notifications for incoming messages in the desktop app. |
+| Keyboard shortcuts | in-progress | Navigation shortcuts exist. Cross-view consistency still needs verification in [#37](https://github.com/Dan1718/watauri/issues/37). |
+| Fast startup from local cache | done | Paired sessions can display cached chats before reconnecting. |
 | Window/session restore | planned | Better desktop behavior across restarts |
 | Native file picker | done | Attachment selection through Tauri |
-| Better offline behavior | planned | App should remain useful from local data when disconnected |
+| Better offline behavior | in-progress | Cached chats remain available while reconnecting. |
 
 ## Organization
 
@@ -62,7 +64,7 @@ See [Chat frontend flows](./whatsapp-tauri/docs/frontend.md) for composer, messa
 | Chat tags or labels | planned | Local organization layer |
 | Archive chats | planned | Archive and unarchive chats locally and eventually sync protocol state |
 | Pinned chats | planned | Keep important chats at the top of the chat list |
-| Pinned messages | done | Pin up to three messages per chat and choose expiry |
+| Pinned messages | in-progress | Pin up to three messages, choose expiry and unpin from the chat. The chat info list remains open in [#48](https://github.com/Dan1718/watauri/issues/48). |
 | Favourite chats | planned | Mark important chats for quick access and filtering |
 | Favourite contacts | planned | Mark contacts for quick access and filtering |
 | Starred messages | planned | Mark important messages and expose starred-message views |
@@ -93,7 +95,7 @@ See [Chat frontend flows](./whatsapp-tauri/docs/frontend.md) for composer, messa
 
 | Feature | Status | Notes |
 | ------- | ------ | ----- |
-| Better media previews | planned | Improved viewing experience |
+| Better media previews | done | Preview supported media on demand in the desktop app. |
 | Bulk media download | done | Track progress and retry failed downloads |
 | Organized media exports | planned | Risky: export workflows need clear boundaries |
 | Media retention handling | planned | Needs protocol and storage investigation |

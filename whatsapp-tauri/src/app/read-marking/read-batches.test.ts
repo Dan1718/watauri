@@ -88,11 +88,12 @@ describe("viewport visibility", () => {
   const viewport = { top: 50, bottom: 300, left: 0, right: 500 };
   const row = (top: number, bottom: number) => ({ top, bottom, left: 10, right: 100 });
 
-  test("excludes overscan and edge contact, includes partially visible and tall messages", () => {
+  test("requires the bottom edge of ordinary and tall messages", () => {
     expect(intersectsViewport(row(300, 400), viewport, 500, 500)).toBe(false);
     expect(intersectsViewport(row(10, 50), viewport, 500, 500)).toBe(false);
-    expect(intersectsViewport(row(299, 400), viewport, 500, 500)).toBe(true);
-    expect(intersectsViewport(row(0, 700), viewport, 500, 500)).toBe(true);
+    expect(intersectsViewport(row(299, 400), viewport, 500, 500)).toBe(false);
+    expect(intersectsViewport(row(0, 700), viewport, 500, 500)).toBe(false);
+    expect(intersectsViewport(row(-500, 300), viewport, 500, 500)).toBe(true);
     expect(intersectsViewport(row(150, 200), viewport, 500, 100)).toBe(false);
     expect(intersectsViewport({ ...row(100, 200), left: 500, right: 600 }, viewport, 500, 500)).toBe(false);
     expect(intersectsViewport(row(100, 200), { ...viewport, bottom: 50 }, 500, 500)).toBe(false);

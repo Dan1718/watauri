@@ -94,6 +94,7 @@ export type BackendChat = {
   canSend: boolean;
   isPinned: boolean;
   isMuted: boolean;
+  unreadReminder?: boolean;
   isStarred?: boolean;
   isCommunity?: boolean;
   groupMetadata?: BackendGroupMetadata;
@@ -122,6 +123,20 @@ export const setBackendChatMuted = (chatId: string, muted: boolean) =>
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ muted }),
+  });
+
+export const setUnreadReminder = (chatId: string, enabled: boolean) =>
+  request<void>(`/api/chats/${encodeURIComponent(chatId)}/reminder`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ enabled }),
+  });
+
+export const saveReceiptPreference = (enabled: boolean) =>
+  request<void>("/api/read-receipts", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ enabled }),
   });
 
 export const getBackendProfile = (signal?: AbortSignal) =>

@@ -70,7 +70,7 @@ function toMessage(message: BackendMessage, fallbackContactId: string): Message 
     isSentFromUser: isFromMe,
     sent: message.status !== "pending",
     delivered: message.status === "delivered" || message.status === "read",
-    read: message.status === "read",
+    read: isFromMe || message.unread === undefined ? message.status === "read" : !message.unread,
     unread: message.unread,
     pending: message.status === "pending",
     mediaType: message.mediaType,
@@ -183,8 +183,8 @@ export default function CurrentChatProvider({ children, canUseWhatsApp = true }:
   const [readBatches] = useState(() => new ReadBatches());
   const activeChatIdRef = useRef<string | null>(null);
   const selectionVersionRef = useRef(0);
-  const readSettingsRef = useRef({ pollingActive: pollingActive && canUseWhatsApp, readReceiptsEnabled });
-  readSettingsRef.current = { pollingActive: pollingActive && canUseWhatsApp, readReceiptsEnabled };
+  const readSettingsRef = useRef({ pollingActive, readReceiptsEnabled });
+  readSettingsRef.current = { pollingActive, readReceiptsEnabled };
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -469,8 +469,9 @@ export default function CurrentChatProvider({ children, canUseWhatsApp = true }:
       },
       (messageIds) => {
         if (!mountedRef.current) return;
+        const covered = new Set(messageIds);
         const newlyReadCount = currentChatRef.current.messages.filter((message) =>
-          messageIds.includes(message.id) && isUnreadInbound(message)
+          covered.has(message.id) && isUnreadInbound(message)
         ).length;
         const optimisticUnreadCount = Math.max(0, currentChatRef.current.unreadCount - newlyReadCount);
         readBatches.beginOptimistic(chatId, messageIds);

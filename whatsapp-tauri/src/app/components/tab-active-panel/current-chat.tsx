@@ -157,9 +157,7 @@ const MessageList = memo(function MessageList({
   unreadCount,
   unreadAnchorMessageId,
   scrollToBottomRequest,
-  canUseWhatsApp,
   markVisibleMessagesRead,
-  markEntireChatRead,
   onOpenMention,
 }: {
   chatId: string;
@@ -176,9 +174,7 @@ const MessageList = memo(function MessageList({
   unreadCount: number;
   unreadAnchorMessageId: string | null;
   scrollToBottomRequest: number;
-  canUseWhatsApp: boolean;
   markVisibleMessagesRead: (chatId: string, ids: string[]) => void;
-  markEntireChatRead: (chatId: string) => void;
   onOpenMention: (jid: string) => void;
 }) {
   const { getContact } = useContacts();
@@ -190,7 +186,7 @@ const MessageList = memo(function MessageList({
   const openingUnreadCount = useRef(unreadCount).current;
   const [openingPositioned, setOpeningPositioned] = useState(false);
   const setScroller = useViewportReadMarking(
-    chatId, markVisibleMessagesRead, canUseWhatsApp && !isLoading && (openingUnreadCount === 0 || openingPositioned),
+    chatId, markVisibleMessagesRead, !isLoading && (openingUnreadCount === 0 || openingPositioned),
   );
   const scrollerRef = useRef<HTMLElement | null>(null);
   const handleScrollerRef = useViewportScrollerRef(setScroller, scrollerRef);
@@ -209,7 +205,12 @@ const MessageList = memo(function MessageList({
   const committedFirstItemIndex = useRef(INITIAL_ITEM_INDEX);
   const virtuosoRef = useRef<VirtuosoHandle>(null);
   let firstItemIndex = committedFirstItemIndex.current;
-  const unreadMarkerIndex = useMemo(() => messages.findIndex(isUnreadInbound), [messages]);
+  const [dividerId, setDividerId] = useState<string | null>(null);
+  const markerId = dividerId ?? unreadAnchorMessageId ?? messages.find(isUnreadInbound)?.id;
+  useEffect(() => {
+    if (!isLoading && !dividerId && markerId) setDividerId(markerId);
+  }, [dividerId, isLoading, markerId]);
+  const unreadMarkerIndex = markerId ? messageIndexes.get(markerId) ?? -1 : -1;
   const oldestUnreadIndex = unreadAnchorMessageId
     ? messageIndexes.get(unreadAnchorMessageId) ?? unreadMarkerIndex
     : unreadMarkerIndex;
@@ -305,12 +306,11 @@ const MessageList = memo(function MessageList({
         void loadNewerMessages?.();
       } else {
         setFollowingLatest(true);
-        if (canUseWhatsApp && openingPositioned && unreadCount > 0) markEntireChatRead(chatId);
       }
     });
     return () => cancelAnimationFrame(frame);
-  }, [canUseWhatsApp, chatId, hasNewerMessages, isAtBottom, isLoading, loadNewerMessages, markEntireChatRead,
-    messages.length, openingPositioned, openingUnreadCount, unreadCount]);
+  }, [hasNewerMessages, isAtBottom, isLoading, loadNewerMessages,
+    messages.length, openingPositioned, openingUnreadCount]);
 
 
   return (
@@ -784,7 +784,6 @@ export default function CurrentChat() {
     canUseWhatsApp,
     loadOlderMessages,
     markVisibleMessagesRead,
-    markEntireChatRead,
   } = useCurrentChat();
   const { chats: { complete } } = useChats();
   const { profile: { blueTickEnabled, id: userId } } = useProfile();
@@ -865,9 +864,7 @@ export default function CurrentChat() {
               hasNewerMessages={hasNewerMessages}
               loadNewerMessages={loadNewerMessages}
               loadOlderMessages={loadOlderMessages}
-              canUseWhatsApp={canUseWhatsApp}
               markVisibleMessagesRead={markVisibleMessagesRead}
-              markEntireChatRead={markEntireChatRead}
               onOpenMention={openMentionedChat}
               unreadCount={unreadCount}
               unreadAnchorMessageId={unreadAnchorMessageId}

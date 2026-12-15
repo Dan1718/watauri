@@ -299,9 +299,13 @@ Unknown chat IDs currently return an empty message page (`200`), not `404`.
 
 ### `POST /api/chats/:id/reactions`
 
-Send `{"id":"message-id","emoji":"👍"}` to add or replace your reaction in a direct or group chat. An empty emoji removes it. The backend resolves the original sender from that chat’s stored message and sends the reaction through WhatsApp. On acknowledgement it saves `messages.own_reaction`, advances the message revision, publishes a message update and returns `true`.
+Send `{"id":"message-id","emoji":"👍"}` to add or replace your reaction in a direct or group chat. An empty emoji removes it. The backend resolves the original sender from that chat’s stored message and sends the reaction through WhatsApp. On acknowledgement it applies the same update as a linked-device reaction and returns `true`.
 
-Message pages include `ownReaction` when set. This records reactions sent through this installation. Incoming reactions and changes made on other devices are not synchronized.
+Messages include `reactions`, an array of active reactions ordered by time and sender. Each entry contains `emoji`, `senderId` (the reactor’s JID) and `timestamp` (Unix seconds). The array is empty after the last removal. `ownReaction` remains available while the current account has a reaction, including one sent from another device.
+
+SQLite stores one row per chat, target message and reactor in `reactions`. An empty reactor key represents the bound account. Migration imports legacy `messages.own_reaction` values with timestamp zero because their original times were never saved. Live events, standalone history events and embedded history reactions use sender milliseconds for ordering. A removal keeps an empty emoji so older events cannot restore it. At equal timestamps a removal wins, then emoji text breaks ties. Missing history entries do not imply removal.
+
+Reactions can arrive before the target message. Once it exists, accepted updates advance its revision and publish a `message` SSE refresh with the target ID, subject to normal history coalescing. Reactions never increment unread counts or create timeline messages.
 
 ### `GET /api/chats/:id/pins` and `POST /api/chats/:id/pins`
 

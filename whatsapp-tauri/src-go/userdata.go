@@ -50,11 +50,6 @@ func (s *UserDataStore) bindAccount(account string, legacySession bool) error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`CREATE TABLE IF NOT EXISTS cache_account (
-		singleton INTEGER PRIMARY KEY CHECK (singleton = 1), jid TEXT NOT NULL
-	)`); err != nil {
-		return err
-	}
 	var owner string
 	err = tx.QueryRow(`SELECT jid FROM cache_account WHERE singleton = 1`).Scan(&owner)
 	switch {
@@ -302,6 +297,14 @@ func (s *UserDataStore) migrate() error {
 		return err
 	}
 	if err := addColumnIfMissing(tx, "messages", "own_reaction", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`CREATE TABLE IF NOT EXISTS cache_account (
+		singleton INTEGER PRIMARY KEY CHECK (singleton = 1), jid TEXT NOT NULL
+	)`); err != nil {
+		return err
+	}
+	if err := migrateReactions(tx); err != nil {
 		return err
 	}
 	if err := addColumnIfMissing(tx, "messages", "quote", "TEXT NOT NULL DEFAULT ''"); err != nil {
@@ -792,16 +795,26 @@ func upsertJIDMappingTx(tx *sql.Tx, lidJID, phoneJID string, start time.Time) er
 		log.Printf("[store] UpsertJIDMapping(%s -> %s) delete error: %v (%v)", lidJID, phoneJID, err, time.Since(start))
 		return err
 	}
-	if _, err := tx.Exec(
+	result, err := tx.Exec(
 		`INSERT INTO jid_mappings (lid_jid, phone_jid, updated_at)
 		VALUES (?, ?, ?)
 		ON CONFLICT(lid_jid) DO UPDATE SET
 			phone_jid = excluded.phone_jid,
 			updated_at = excluded.updated_at WHERE jid_mappings.phone_jid IS NOT excluded.phone_jid`,
 		lidJID, phoneJID, start.Format(time.RFC3339),
-	); err != nil {
+	)
+	if err != nil {
 		log.Printf("[store] UpsertJIDMapping(%s -> %s) error: %v (%v)", lidJID, phoneJID, err, time.Since(start))
 		return err
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if changed > 0 && lidJID != "" && phoneJID != "" && lidJID != phoneJID {
+		if err := mergeReactionAlias(tx, lidJID, phoneJID); err != nil {
+			return err
+		}
 	}
 	if err := mergeParticipantAlias(tx, lidJID, phoneJID, ""); err != nil {
 		return err
@@ -832,7 +845,7 @@ func (s *UserDataStore) queryChats(ctx context.Context, ids []string, participan
 	start := time.Now()
 	query := `SELECT
 		c.jid, c.name, c.avatar,
-		m.id, m.chat_jid, m.sender_jid, m.text, m.timestamp, m.status, m.media_type, m.is_from_me, m.mentioned_jids,
+		m.id, m.chat_jid, m.sender_jid, m.text, m.timestamp, m.status, m.media_type, m.is_from_me, m.mentioned_jids, ` + reactionColumns + `,
 		c.unread_count, c.is_group, c.is_archived, c.is_starred, c.is_community, c.is_muted,
 		gm.chat_jid, gm.description, gm.owner_jid, gm.created_at,
 		gm.is_locked, gm.is_announce, gm.is_ephemeral, gm.disappearing_timer,
@@ -863,6 +876,8 @@ func (s *UserDataStore) queryChats(ctx context.Context, ids []string, participan
 		c.Participants = []User{}
 		var name, avatar sql.NullString
 		var lastMsgID, lastMsgChatJID, lastMsgSender, lastMsgText, lastMsgTS, lastMsgStatus, lastMsgMediaType, lastMsgMentionedJIDs sql.NullString
+		var lastOwn string
+		var lastReactions reactionList
 		var lastMsgIsFromMe sql.NullInt64
 		var isGroup, isArchived, isStarred, isCommunity, isMuted int
 		var metadataChatJID, metadataDescription, metadataOwnerJID, metadataCreatedAt sql.NullString
@@ -872,7 +887,7 @@ func (s *UserDataStore) queryChats(ctx context.Context, ids []string, participan
 		var metadataIsDefaultSubgroup, metadataIsSuspended, metadataIsDeleted sql.NullInt64
 
 		if err := rows.Scan(&c.ID, &name, &avatar,
-			&lastMsgID, &lastMsgChatJID, &lastMsgSender, &lastMsgText, &lastMsgTS, &lastMsgStatus, &lastMsgMediaType, &lastMsgIsFromMe, &lastMsgMentionedJIDs,
+			&lastMsgID, &lastMsgChatJID, &lastMsgSender, &lastMsgText, &lastMsgTS, &lastMsgStatus, &lastMsgMediaType, &lastMsgIsFromMe, &lastMsgMentionedJIDs, &lastOwn, &lastReactions,
 			&c.UnreadCount, &isGroup, &isArchived, &isStarred, &isCommunity, &isMuted,
 			&metadataChatJID, &metadataDescription, &metadataOwnerJID, &metadataCreatedAt,
 			&metadataIsLocked, &metadataIsAnnouncement, &metadataIsEphemeral, &metadataDisappearingTimer,
@@ -910,6 +925,7 @@ func (s *UserDataStore) queryChats(ctx context.Context, ids []string, participan
 			}
 			lastMessage.IsFromMe = lastMsgIsFromMe.Valid && intToBool(int(lastMsgIsFromMe.Int64))
 			lastMessage.MentionedJIDs = decodeMentionedJIDs(lastMsgMentionedJIDs.String)
+			lastMessage.OwnReaction, lastMessage.Reactions = lastOwn, lastReactions
 			c.LastMessage = lastMessage
 		}
 		c.IsGroup = intToBool(isGroup)
@@ -1578,7 +1594,7 @@ func (s *UserDataStore) GetMessagesContext(ctx context.Context, chatJID string, 
 	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(revision), 0) FROM messages WHERE chat_jid = ?`, chatJID).Scan(&latestRevision); err != nil {
 		return nil, false, 0, err
 	}
-	query := `SELECT id, sender_jid, text, timestamp, status, media_type, is_from_me, mentioned_jids, quote, revision, unread, attachment_name, own_reaction FROM messages WHERE chat_jid = ?`
+	query := `SELECT id, sender_jid, text, timestamp, status, media_type, is_from_me, mentioned_jids, quote, revision, unread, attachment_name, ` + reactionColumns + ` FROM messages m WHERE chat_jid = ?`
 	args := []any{chatJID}
 	orderBy := ` ORDER BY timestamp_epoch DESC, id DESC`
 	reverse := true
@@ -1616,7 +1632,7 @@ func (s *UserDataStore) GetMessagesContext(ctx context.Context, chatJID string, 
 		var mediaType, mentionedJIDs sql.NullString
 		var isFromMe int
 
-		if err := rows.Scan(&m.ID, &m.SenderID, &m.Text, &m.Timestamp, &m.Status, &mediaType, &isFromMe, &mentionedJIDs, &quote, &m.Revision, &m.Unread, &m.AttachmentName, &m.OwnReaction); err != nil {
+		if err := rows.Scan(&m.ID, &m.SenderID, &m.Text, &m.Timestamp, &m.Status, &mediaType, &isFromMe, &mentionedJIDs, &quote, &m.Revision, &m.Unread, &m.AttachmentName, &m.OwnReaction, (*reactionList)(&m.Reactions)); err != nil {
 			log.Printf("[store] GetMessages(%s) row scan error: %v (%v)", chatJID, err, time.Since(start))
 			return nil, false, 0, err
 		}
@@ -1909,7 +1925,7 @@ func (s *UserDataStore) SearchMessages(q, senderJID, mediaType, afterTS string, 
 			return nil, err
 		}
 	}
-	query := `SELECT m.id, m.chat_jid, m.sender_jid, m.text, m.timestamp, m.status, m.media_type, m.is_from_me
+	query := `SELECT m.id, m.chat_jid, m.sender_jid, m.text, m.timestamp, m.status, m.media_type, m.is_from_me, ` + reactionColumns + `
 		FROM messages m
 		JOIN messages_fts fts ON m.rowid = fts.rowid
 		WHERE messages_fts MATCH ?
@@ -1932,7 +1948,7 @@ func (s *UserDataStore) SearchMessages(q, senderJID, mediaType, afterTS string, 
 		var mediaType sql.NullString
 		var isFromMe int
 
-		if err := rows.Scan(&m.ID, &m.ChatJID, &m.SenderID, &m.Text, &m.Timestamp, &m.Status, &mediaType, &isFromMe); err != nil {
+		if err := rows.Scan(&m.ID, &m.ChatJID, &m.SenderID, &m.Text, &m.Timestamp, &m.Status, &mediaType, &isFromMe, &m.OwnReaction, (*reactionList)(&m.Reactions)); err != nil {
 			log.Printf("[store] SearchMessages row scan error: %v (%v)", err, time.Since(start))
 			return nil, err
 		}
@@ -2044,8 +2060,8 @@ func (s *UserDataStore) getMessagesBeforeAnchorContext(ctx context.Context, chat
 		return []Message{}, false, nil
 	}
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, sender_jid, text, timestamp, status, media_type, is_from_me, mentioned_jids, quote, revision, unread, attachment_name, own_reaction
-		FROM messages
+		SELECT id, sender_jid, text, timestamp, status, media_type, is_from_me, mentioned_jids, quote, revision, unread, attachment_name, `+reactionColumns+`
+		FROM messages m
 		WHERE chat_jid = ?
 		  AND (timestamp_epoch < ? OR (timestamp_epoch = ? AND id < ?))
 		ORDER BY timestamp_epoch DESC, id DESC
@@ -2073,8 +2089,8 @@ func (s *UserDataStore) getMessagesFromAnchorContext(ctx context.Context, chatJI
 	}
 
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, sender_jid, text, timestamp, status, media_type, is_from_me, mentioned_jids, quote, revision, unread, attachment_name, own_reaction
-		FROM messages
+		SELECT id, sender_jid, text, timestamp, status, media_type, is_from_me, mentioned_jids, quote, revision, unread, attachment_name, `+reactionColumns+`
+		FROM messages m
 		WHERE chat_jid = ?
 		  AND (timestamp_epoch > ? OR (timestamp_epoch = ? AND id >= ?))
 		ORDER BY timestamp_epoch ASC, id ASC
@@ -2115,7 +2131,7 @@ func scanMessageRows(rows *sql.Rows, chatJID string) ([]Message, error) {
 			&mentionedJIDs, &quote,
 			&message.Revision,
 			&message.Unread,
-			&message.AttachmentName, &message.OwnReaction,
+			&message.AttachmentName, &message.OwnReaction, (*reactionList)(&message.Reactions),
 		); err != nil {
 			return nil, err
 		}

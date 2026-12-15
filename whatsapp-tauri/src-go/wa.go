@@ -405,7 +405,21 @@ func (wa *WAManager) storeMessageEvent(evt *events.Message, source string) bool 
 }
 
 func (wa *WAManager) storeMessageEventContext(ctx context.Context, evt *events.Message, source string) (bool, bool) {
-	if evt != nil && evt.Message.GetPinInChatMessage() != nil {
+	if evt == nil {
+		return false, false
+	}
+	if evt.Message.GetReactionMessage() != nil {
+		chat, err := wa.store.CanonicalDirectChatJID(evt.Info.Chat.ToNonAD().String())
+		if err == nil {
+			err = wa.store.applyReactions(ctx, chat, []reactionUpdate{eventReaction(evt)})
+		}
+		if err != nil {
+			log.Printf("[wa] reaction: %v", err)
+			return false, false
+		}
+		return true, false
+	}
+	if evt.Message.GetPinInChatMessage() != nil {
 		chat, err := wa.store.CanonicalDirectChatJID(evt.Info.Chat.String())
 		if err == nil {
 			err = wa.store.applyPin(chat, evt.Message, evt.Info.Timestamp)

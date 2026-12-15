@@ -14,9 +14,11 @@ export function canChange(message: Message, kind: "edit" | "revoke", now = Date.
       now - sent <= 15 * 60000 && (!message.mediaType || ["image", "video", "document"].includes(message.mediaType)));
 }
 
-type Props = { chat: string; message: Message; editing: boolean; close: () => void };
+type Props = { chat: string; targets: Message[]; editing: boolean; close: () => void; completed: (ids: string[]) => void };
 
-export function MessageChangeDialog({ chat, message, editing, close }: Props) {
+export function MessageChangeDialog({ chat, targets, editing, close, completed }: Props) {
+  const message = targets[0];
+  const [remaining, setRemaining] = useState(targets);
   const dialog = useRef<HTMLDialogElement>(null);
   const { group } = useCurrentChat();
   const { profile } = useProfile();
@@ -42,8 +44,11 @@ export function MessageChangeDialog({ chat, message, editing, close }: Props) {
         const index = ids.findIndex(id => id.split("@")[0] === number);
         return index < 0 ? [] : ids.splice(index, 1);
       });
-      await changeMessage(chat, message.id, kind, text, ordered);
-      close();
+      for (const target of remaining) {
+        await changeMessage(chat, target.id, kind, text, ordered);
+        setRemaining(items => items.filter(item => item.id !== target.id));
+      }
+      completed(targets.map(target => target.id));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not change this message");
       setBusy(false);
@@ -56,7 +61,7 @@ export function MessageChangeDialog({ chat, message, editing, close }: Props) {
     else close();
   }} className="m-auto w-[460px] max-w-[92vw] rounded-2xl bg-raised p-6 text-white shadow-xl backdrop:bg-black/70">
     <div className="flex items-center justify-between">
-      <h2 id="change-title" className="text-xl font-medium">{editing ? "Edit message" : "Delete message?"}</h2>
+      <h2 id="change-title" className="text-xl font-medium">{editing ? "Edit message" : remaining.length > 1 ? `Delete ${remaining.length} messages?` : "Delete message?"}</h2>
       {editing && <button type="button" disabled={busy} aria-label="Cancel edit" onClick={close}><XIcon size={20} /></button>}
     </div>
     {editing ? <>
@@ -70,10 +75,11 @@ export function MessageChangeDialog({ chat, message, editing, close }: Props) {
           className="grid size-10 shrink-0 place-items-center rounded-full bg-accent text-black disabled:opacity-40"><CheckIcon size={22} /></button>
       </form>
     </> : <div className="mt-5 flex flex-col items-end gap-1">
-      {canChange(message, "revoke") && <button className={action} disabled={busy} onClick={() => void submit("revoke")}>Delete for everyone</button>}
+      {remaining.every(item => canChange(item, "revoke")) && <button className={action} disabled={busy} onClick={() => void submit("revoke")}>Delete for everyone</button>}
       <button className={action} disabled={busy} onClick={() => void submit("delete")}>Delete for me</button>
       <button className={action} disabled={busy} onClick={close}>Cancel</button>
     </div>}
+    {busy && targets.length > 1 && <p role="status" className="text-sm text-white/70">Deleted {targets.length - remaining.length} of {targets.length}</p>}
     {error && <p role="alert" className="mt-3 text-sm text-red-300">{error}</p>}
   </dialog>;
 }

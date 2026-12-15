@@ -101,7 +101,7 @@ func (s *UserDataStore) forwardItems(ctx context.Context, chat string, ids []str
 	}
 	rows, err := s.db.QueryContext(ctx, `
  SELECT id, COALESCE(text,''), COALESCE(media_type,''), attachment_name, media_payload
- FROM messages WHERE chat_jid=? AND id IN (SELECT value FROM json_each(?))
+ FROM messages WHERE chat_jid=? AND change_kind NOT IN ('delete','revoke') AND id IN (SELECT value FROM json_each(?))
  ORDER BY timestamp_epoch, id`, chat, string(encoded))
 	if err != nil {
 		return nil, err

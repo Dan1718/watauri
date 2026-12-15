@@ -138,3 +138,26 @@ func TestChangePermissionsAndPatch(t *testing.T) {
 		}
 	}
 }
+
+func TestPendingPersonalDeletionFollowsChatMapping(t *testing.T) {
+	newTestStore(t)
+	const phone = "123@s.whatsapp.net"
+	const lid = "456@lid"
+	if err := store.changeMessage(lid, messageChange{Kind: "delete", ID: "hidden", At: 30}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertJIDMapping(lid, phone); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.InsertHistoryMessages([]Message{{ID: "hidden", ChatJID: phone, SenderID: phone, Timestamp: "2026-01-01T00:00:00Z", Text: "secret", Status: "received"}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	rows, _, _, err := store.GetMessages(phone, 10, nil, nil)
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("hidden message reappeared %v %v", rows, err)
+	}
+	var count int
+	if err := store.db.QueryRow("SELECT COUNT(*) FROM pending_changes").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("pending %d %v", count, err)
+	}
+}

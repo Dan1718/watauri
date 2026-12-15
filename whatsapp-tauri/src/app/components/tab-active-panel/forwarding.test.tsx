@@ -15,6 +15,7 @@ test("selection toggles without duplicating messages and enforces the picker lim
 test("pending, unavailable and unsupported messages cannot be forwarded", () => {
   const text = { message: "hi" } as Message;
   expect(canForward(text)).toBe(true);
+  expect(canForward({ ...text, change: "revoke" })).toBe(false);
   expect(canForward({ ...text, pending: true })).toBe(false);
   expect(canForward({ ...text, mediaType: "image" })).toBe(false);
   expect(canForward({ ...text, mediaType: "poll", attachmentName: "poll" })).toBe(false);

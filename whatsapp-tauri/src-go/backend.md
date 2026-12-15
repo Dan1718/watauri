@@ -299,6 +299,22 @@ Unknown chat IDs currently return an empty message page (`200`), not `404`.
 
 ---
 
+### `POST /api/chats/:id/change`
+
+Send one action per request. The server checks the stored chat, author and original timestamp before contacting WhatsApp. A successful request returns `true` after acknowledgement and local persistence.
+
+| Request | Behavior |
+| --- | --- |
+| `{"kind":"edit","id":"msg-1","text":"Updated","mentions":[]}` | Edit your own text or image, video or document caption within 15 minutes. An empty caption removes it. Mention JIDs follow the order of the tokens in the replacement text. |
+| `{"kind":"delete","id":"msg-1"}` | Delete for me using the linked-device app state patch. This also works for received and revoked messages. |
+| `{"kind":"revoke","id":"msg-1"}` | Request deletion for everyone for your own message within 48 hours. Incoming group admin revocations are supported. |
+
+Bulk deletion uses the same endpoint sequentially. A partially completed selection can retry the remaining messages. Acknowledgement does not guarantee that every recipient has processed a revocation. Offline requests return 503. Invalid actions return 400, expired or unauthorized edits and revocations return 403, and unavailable messages return 404.
+
+Live and history events update the original SQLite row and advance its revision. The optional message field `change` is `edit` for replacements or `revoke` for a deleted-message placeholder. Personal deletion removes the row from timeline pages. Revision queries still emit `change: "delete"` so clients can remove a cached bubble. Deletions clear text, mentions, attachment references and the row's own quote. They exclude the message from unread counts, active pins and forwarding. Previously sent replies retain their independent quoted snapshots.
+
+`pending_changes` holds events received before their target. Insertion applies them in the same transaction. Personal deletion wins over revocation, which wins over an edit. Edit timestamps prevent stale imports from replacing newer content. Changes refresh the chat and message over SSE.
+
 ### `POST /api/chats/:id/reactions`
 
 Send `{"id":"message-id","emoji":"👍"}` to add or replace your reaction in a direct or group chat. An empty emoji removes it. The backend resolves the original sender from that chat’s stored message and sends the reaction through WhatsApp. On acknowledgement it applies the same update as a linked-device reaction and returns `true`.

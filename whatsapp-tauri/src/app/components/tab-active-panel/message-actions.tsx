@@ -82,7 +82,7 @@ function PinnedText({ pin }: { pin: Pin }) {
 export function MessageActions({ chat, canSend, children }: { chat: string; canSend: boolean; children: ReactNode }) {
   const { subscribe } = useRealtime();
   const { messages, loadTarget } = useCurrentChat();
-  const [changeTarget, setChangeTarget] = useState<{ message: Message; editing: boolean }>();
+  const [changeTarget, setChangeTarget] = useState<{ targets: Message[]; editing: boolean }>();
   const [reactionTarget, pickReaction] = useState<Message>();
   const picker = useRef<HTMLDialogElement>(null);
   const sending = useRef(new Set<string>());
@@ -103,6 +103,14 @@ export function MessageActions({ chat, canSend, children }: { chat: string; canS
   }
 
   const [selection, setSelection] = useState<string[]>();
+  useEffect(() => {
+    setSelection(ids => {
+      if (!ids?.length) return ids;
+      const available = new Set(messages.filter(canForward).map(m => m.id));
+      const next = ids.filter(id => available.has(id));
+      return next.length === ids.length ? ids : next.length ? next : undefined;
+    });
+  }, [messages]);
   const [forwarding, forward] = useState<string[]>();
   const toggle = (id: string) => setSelection(ids => toggleID(ids ?? [], id));
   useEffect(() => {
@@ -186,9 +194,10 @@ export function MessageActions({ chat, canSend, children }: { chat: string; canS
       busy.current = false;
     }
   }
+  const selectedMessages = selection ? messages.filter(m => selection.includes(m.id) && canForward(m)) : [];
   const current = pins.length ? pins[index % pins.length] : undefined;
   return (
-    <ActionContext.Provider value={{ selection, toggle, forward, change: (message, editing) => setChangeTarget({ message, editing }), react, pickReaction, reply, quote, clear: () => setQuote(undefined), jump, target, pin, pins, canSend, notify }}>
+    <ActionContext.Provider value={{ selection, toggle, forward, change: (message, editing) => setChangeTarget({ targets: [message], editing }), react, pickReaction, reply, quote, clear: () => setQuote(undefined), jump, target, pin, pins, canSend, notify }}>
       {current && <div className="z-20 flex h-10 w-full shrink-0 items-center gap-3 bg-rail px-4 text-[13px] text-white shadow-sm">
         <button type="button" aria-label={`Pinned message ${index % pins.length + 1} of ${pins.length}. Go to message`}
           className="flex h-full min-w-0 flex-1 items-center gap-3 text-left" onClick={() => {
@@ -221,12 +230,21 @@ export function MessageActions({ chat, canSend, children }: { chat: string; canS
             void react(reactionTarget, emoji);
           }} />}
       </dialog>
-      {changeTarget && <MessageChangeDialog chat={chat} {...changeTarget} close={() => setChangeTarget(undefined)} />}
+      {changeTarget && <MessageChangeDialog chat={chat} {...changeTarget} close={() => setChangeTarget(undefined)}
+        completed={ids => {
+          setChangeTarget(undefined);
+          if (selection) setSelection(undefined);
+          if (quote && ids.includes(quote.id)) setQuote(undefined);
+        }} />}
       {children}
       {selection && <div className="z-30 flex w-full items-center gap-4 bg-rail px-5 py-4 text-white">
         <button onClick={() => setSelection(undefined)}>Cancel</button>
         <span aria-live="polite">{selection.length} selected</span>
         <button className="ml-auto flex items-center gap-2 text-accent disabled:opacity-40"
+          disabled={!selectedMessages.length} onClick={() => setChangeTarget({ targets: selectedMessages, editing: false })}>
+          Delete <TrashIcon size={20} />
+        </button>
+        <button className="flex items-center gap-2 text-accent disabled:opacity-40"
           disabled={!selection.length} onClick={() => forward(selection)}>
           Forward <ArrowBendUpRightIcon size={20} />
         </button>

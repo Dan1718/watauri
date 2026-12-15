@@ -36,7 +36,7 @@ export const changeMessage = (chat: string, id: string, kind: "edit" | "delete" 
   attachmentRequest<boolean>(`/api/chats/${encodeURIComponent(chat)}/change`, {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify(kind === "edit" ? { id, kind, text, mentions } : { id, kind }),
-  });
+  }, "message");
 
 export type BackendMessage = {
   change?: "edit" | "delete" | "revoke";
@@ -190,12 +190,12 @@ export const sendBackendMessage = (chatId: string, text: string, clientSendId: s
     body: JSON.stringify({ text, clientSendId, replyToId, mentionedJids }),
   });
 
-async function attachmentRequest<T>(path: string, init: RequestInit): Promise<T> {
+async function attachmentRequest<T>(path: string, init: RequestInit, service = "attachment"): Promise<T> {
   const response = await fetch(`${API_BASE}${path}`, init).catch(() => {
-    throw new Error("Could not reach the attachment service");
+    throw new Error(`Could not reach the ${service} service`);
   });
   const result = await response.json();
-  if (!response.ok) throw new Error(result.error ?? "Attachment transfer failed");
+  if (!response.ok) throw new Error(result.error ?? (service === "message" ? "Could not change message" : "Attachment transfer failed"));
   return result;
 }
 

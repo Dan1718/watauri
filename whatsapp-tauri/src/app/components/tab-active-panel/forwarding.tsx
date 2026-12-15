@@ -11,7 +11,7 @@ import { contactMatches } from "../../utils/contact-lookup";
 const limit = 20;
 
 export function canForward(message: Message) {
-  if (message.pending || message.sent === false) return false;
+  if (message.change === "revoke" || message.change === "delete" || message.pending || message.sent === false) return false;
   return message.mediaType
     ? Boolean(message.attachmentName) && ["image", "video", "audio", "document", "sticker"].includes(message.mediaType)
     : Boolean(message.message.trim());

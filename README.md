@@ -18,7 +18,7 @@ Obviously, this should do everything that WhatsApp Web currently does (yet to be
 
 This project is early-stage and experimental. 
 
-Paired sessions can show cached chats before WhatsApp reconnects. The client supports QR pairing, local history, live updates, read receipts, replies, mentions, emoji, outgoing reactions and attachments. The desktop app also supports notifications, media previews and bulk downloads.
+Paired sessions can show cached chats before WhatsApp reconnects. The client supports QR pairing, local history, live updates, read receipts, replies, mentions, emoji, reactions and attachments. The client also supports media previews and bulk downloads, with desktop notifications in the Tauri app.
 
 History coverage, contact names and group membership can still be incomplete. See the [feature tracker](./FEATURES.md) for individual features and the [backend reference](./whatsapp-tauri/src-go/backend.md) for API limitations.
 

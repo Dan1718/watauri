@@ -94,8 +94,7 @@
 - Pairing failures recover to `unauthenticated`; initial QR generation is bounded by a 30-second timeout so retry remains available
 - `GetChats()` now resolves stored direct contacts and initializes unknown participants as `[]`; group participants are included when persisted
 - `GetChats()` now loads the referenced message row for the full `lastMessage` contract; it omits `lastMessage` when that row is missing
-- Unread counts are preserved by metadata-only chat upserts, history-sync counts remain authoritative, and only new live inbound messages increment the count
-- `anchor=oldestUnread` uses the chat unread count to select the Nth newest inbound message, rather than relying on per-message read status
+- Unread counts and `anchor=oldestUnread` derive from a forward-only `last_read_timestamp` / `last_read_message_id` chat boundary over local incoming messages, with a separate manual `unread_reminder` flag
 - Message records preserve ordered `ContextInfo` mentioned JIDs from live and history-sync messages; paginated message responses return `mentionedJids: []` when there are no mentions, while retaining the original LID/phone JID values for existing alias resolution.
 - Group participant backend (#34): joined-group snapshots and explicit history participant records persist normalized phone/LID identities and ranks; live membership/role changes update SQLite and invalidate chats. History is insert-only and does not erase members or overwrite ranks. Existing chat responses include group-only numeric `rank` and safe name/identifier fallbacks. The frontend displays members and roles as implemented in [#72](https://github.com/Dan1718/watauri/issues/72).
 - Durable departure markers prevent stale history from resurrecting observed departures, survive restarts, and follow mapped aliases. Live rejoins clear markers; requested snapshots can restore explicitly listed members only when no newer departure was processed after request start. Unsolicited snapshots cannot clear markers.
@@ -129,7 +128,7 @@
 | 4.3  | Read receipts: mark visible inbound messages as read       | ✅ Done |
 | 4.4  | Attachments: Tauri file dialog → whatsmeow media upload                       | ✅ Done |
 | 4.5  | Archive / star: persist to SQLite + sync via whatsmeow app state              | 🔜 Planned |
-| 4.6  | Send, replace and remove own reactions. Incoming reactions remain pending. | ⚠️ Partial |
+| 4.6  | Reactions: send, receive and sync message reactions via whatsmeow | ✅ Done |
 | 4.7  | Desktop notifications: Tauri notification plugin on incoming messages         | ✅ Done |
 
 **Deliverable**: Feature-complete basic messaging client.
@@ -150,7 +149,7 @@ These are the project's actual goals per the README. Ordered by priority:
 | 6        | **Multiple accounts**                                 | Multiple whatsmeow clients, separate SQLite DBs, account switcher UI            |
 | 7        | **Privacy controls** (suppress typing/read receipts)  | Intercept outgoing presence signals in whatsmeow event pipeline                 |
 | 8        | **One-time media handling**                           | Detect view-once messages, controlled UX for viewing                            |
-| 9        | **Better downloading / export**                       | Desktop bulk download implemented, organized exports pending                                          |
+| 9        | **Better downloading / export**                       | Desktop and browser bulk download implemented, organized exports pending      |
 
 Each risky feature should be behind a **feature flag** and isolated from core protocol code.
 

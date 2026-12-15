@@ -34,11 +34,11 @@ See [Chat frontend flows](./whatsapp-tauri/docs/frontend.md) for composer, messa
 | Group mentions | done | Search group members with `@` in messages, replies and captions |
 | Message replies | done | Quote messages and jump to the original |
 | Emoji | done | Pick emoji or use shortcodes in the composer. |
-| Message reactions | in-progress | Send, replace or remove your own reaction. Incoming reactions are pending. |
+| Message reactions | done | Send, receive and sync reactions across devices and message history |
 | Inline formatting | done | Preview WhatsApp formatting in the composer |
 | Message pagination | done | Cursor pagination avoids loading entire chats at once |
 | Real-time updates | done | Server-Sent Events trigger chat and message refreshes. |
-| Read receipts | done | Opening a chat can mark inbound messages read locally and send WhatsApp read receipts; endpoint supports a `sendReceipt` privacy flag |
+| Read receipts | done | Focused bottom-edge visibility marks inbound messages read locally and queues WhatsApp receipts with a `sendReceipt` privacy toggle |
 | Typing indicators | planned | Risky: protocol-sensitive behavior |
 | Attachments | done | Send and download supported attachments |
 
@@ -51,7 +51,7 @@ See [Chat frontend flows](./whatsapp-tauri/docs/frontend.md) for composer, messa
 | Fast startup from local cache | done | Paired sessions can display cached chats before reconnecting. |
 | Window/session restore | planned | Better desktop behavior across restarts |
 | Native file picker | done | Attachment selection through Tauri |
-| Better offline behavior | in-progress | Cached chats remain available while reconnecting. |
+| Better offline behavior | in-progress | Cached chats remain available and local reads queue receipts while reconnecting. |
 
 ## Organization
 
@@ -95,7 +95,7 @@ See [Chat frontend flows](./whatsapp-tauri/docs/frontend.md) for composer, messa
 
 | Feature | Status | Notes |
 | ------- | ------ | ----- |
-| Better media previews | done | Preview supported media on demand in the desktop app. |
+| Better media previews | done | Preview supported media on demand in the desktop and browser app. |
 | Bulk media download | done | Track progress and retry failed downloads |
 | Organized media exports | planned | Risky: export workflows need clear boundaries |
 | Media retention handling | planned | Needs protocol and storage investigation |

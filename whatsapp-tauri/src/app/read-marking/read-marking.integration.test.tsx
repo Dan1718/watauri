@@ -17,6 +17,7 @@ let root: Root;
 let dom: Window;
 let current: CurrentChat;
 let chats: Chats;
+let setArchived: (id: string, archived: boolean) => Promise<void>;
 let focused = true;
 let visibility = "visible";
 let selectedTab = "chats";
@@ -37,7 +38,9 @@ function backendChat(id: string) {
 
 function Probe() {
   current = useCurrentChat();
-  chats = useContext(ChatsContext)!.chats;
+  const context = useContext(ChatsContext)!;
+  chats = context.chats;
+  setArchived = context.setChatArchived;
   return null;
 }
 
@@ -129,6 +132,47 @@ async function mark(chatId: string, ids: string[]) {
 async function respond(index: number, unreadCount: number) {
   await act(async () => readResponses[index](Response.json({ unreadCount })));
 }
+
+test("archiving keeps the chat open and accepts later linked-device changes", async () => {
+  const base = globalThis.fetch;
+  let archived = false;
+  let offline = false;
+  const events = new EventTarget();
+  Object.defineProperty(globalThis, "EventSource", {
+    configurable: true,
+    value: class {
+      addEventListener = events.addEventListener.bind(events);
+      removeEventListener = events.removeEventListener.bind(events);
+      close() {}
+    },
+  });
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(String(input));
+    if (url.pathname === "/api/chats/a/archive" && init?.method === "PUT") {
+      if (offline) return new Response(null, { status: 503 });
+      archived = JSON.parse(String(init.body)).archived;
+      return new Response(null, { status: 204 });
+    }
+    if (url.pathname === "/api/chats" && url.searchParams.get("id") === "a") {
+      return Response.json([{ ...backendChat("a"), isArchived: archived }]);
+    }
+    return base(input, init);
+  }) as typeof fetch;
+  await render();
+  await open("a");
+  const isArchived = () => chats.complete.find(chat => chat.id === "a")?.archived;
+  await act(async () => setArchived("a", true));
+  expect(isArchived()).toBe(true);
+  expect(current.chatId).toBe("a");
+  offline = true;
+  await expect(setArchived("a", false)).rejects.toThrow();
+  expect(isArchived()).toBe(true);
+  archived = false;
+  await act(async () => {
+    events.dispatchEvent(new MessageEvent("chat", { data: JSON.stringify({ chatId: "a" }) }));
+  });
+  expect(isArchived()).toBe(false);
+});
 
 test("realtime receipts refresh only affected summaries and preserve other chats", async () => {
   const events = mockRealtimeEvents();

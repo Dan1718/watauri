@@ -1,3 +1,4 @@
+import { useChats } from "../hooks/use-chats";
 import Profile from "./profile";
 import TooltipWrapper from "./tooltip-wrapper";
 import { useTab } from "../hooks/use-tab";
@@ -8,6 +9,8 @@ export default function TabIcons() {
   const {
     profile: { avatarUrl },
   } = useProfile();
+  const { chats: { complete } } = useChats();
+  const unreadArchived = complete.filter(chat => chat.archived && (chat.unreadCount > 0 || chat.unreadReminder)).length;
   const { selectedTab, selectTab, topTabs } = useTab();
 
   return (
@@ -40,9 +43,14 @@ export default function TabIcons() {
         <TooltipWrapper
           selected={selectedTab === "archived"}
           onClick={() => selectTab("archived")}
-          tab="archived"
+          tab={unreadArchived ? `archived (${unreadArchived} unread)` : "archived"}
         >
           <TabIcon tab="archived" />
+          {unreadArchived > 0 && (
+            <span className="absolute -right-1 -top-1 min-w-4 rounded-full bg-accent px-1 text-[10px] font-semibold leading-4 text-black">
+              {unreadArchived > 99 ? "99+" : unreadArchived}
+            </span>
+          )}
         </TooltipWrapper>
         <hr className="px-4 w-full border-t border-white/10" />
         <TooltipWrapper

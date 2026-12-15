@@ -132,6 +132,11 @@ func (wa *WAManager) processHistoryChunk(data *waHistorySync.HistorySync, syncTi
 	started := time.Now()
 	var parseTime, persistTime time.Duration
 	dumpHistorySync(data)
+	if settings := data.GetGlobalSettings(); settings != nil && settings.AutoUnarchiveChats != nil && wa.store != nil {
+		if err := wa.store.setAutoUnarchive(settings.GetAutoUnarchiveChats(), 0); err != nil {
+			log.Printf("[wa] history archive setting: %v", err)
+		}
+	}
 
 	pushnamesStored := 0
 	inlineContactsStored := 0

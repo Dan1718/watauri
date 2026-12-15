@@ -36,7 +36,7 @@ func withCORS(h http.HandlerFunc) http.HandlerFunc {
 		log.Printf("[http] %s %s from %s", r.Method, r.URL.Path, r.RemoteAddr)
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, OPTIONS")
 		if r.Method == http.MethodOptions {
 			responseWriter.WriteHeader(http.StatusNoContent)
 			log.Printf("[http] OPTIONS %s -> 204 (%v)", r.URL.Path, time.Since(start))
@@ -209,6 +209,13 @@ func handleMessages(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			handleUnreadReminder(w, r, chatID)
+			return
+		case "archive":
+			if r.Method != http.MethodPut {
+				methodNotAllowed(w, http.MethodPut)
+				return
+			}
+			handleChatArchive(w, r, chatID)
 			return
 		case "pin":
 			if r.Method != http.MethodPost {

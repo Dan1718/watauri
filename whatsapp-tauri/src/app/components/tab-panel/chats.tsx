@@ -1,5 +1,7 @@
 import { setUnreadReminder } from "@/app/backend";
 import {
+  ArchiveBoxIcon,
+  ArrowUUpLeftIcon,
   PushPinIcon,
   PushPinSlashIcon,
   DotsThreeVerticalIcon,
@@ -11,6 +13,7 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import SyncIndicator from "./sync-indicator";
 import TooltipWrapper from "../tooltip-wrapper";
 import { useNewChat } from "@/app/hooks/use-new-chat";
+import { useChatArchive } from "@/app/hooks/use-chat-archive";
 import { useChatPin } from "@/app/hooks/use-chat-pin";
 import { useChats } from "@/app/hooks/use-chats";
 import { Chat, Filters } from "@/app/context/chats-provider";
@@ -54,6 +57,7 @@ type ChatRowProps = {
   typingMatchesLastSender: boolean;
   blueTickEnabled: boolean;
   setChatPinned: ReturnType<typeof useChats>["setChatPinned"];
+  setChatArchived: ReturnType<typeof useChats>["setChatArchived"];
   loadCurrentChat: (chat: { chatId: string; page: number; unreadCount: number }) => void;
 };
 
@@ -68,10 +72,12 @@ const ChatRow = memo(function ChatRow({
   typingMatchesLastSender,
   blueTickEnabled,
   setChatPinned,
+  setChatArchived,
   loadCurrentChat,
 }: ChatRowProps) {
   const menu = useRef<HTMLDivElement>(null);
   const { togglePin, savingPin, pinError } = useChatPin(chat.id, chat.pinned, setChatPinned);
+  const { toggleArchive, savingArchive, archiveError } = useChatArchive(chat.id, chat.archived, setChatArchived);
   const [reminderError, setReminderError] = useState(false);
   const reminderLabel = chat.unreadReminder ? "Clear unread reminder" : "Mark as unread";
   const rowRef = useRef<HTMLButtonElement>(null);
@@ -108,6 +114,11 @@ const ChatRow = memo(function ChatRow({
           onClick={() => { menu.current?.hidePopover(); void togglePin(); }}>
           {chat.pinned ? <PushPinSlashIcon aria-hidden size={18} /> : <PushPinIcon aria-hidden size={18} />}
           {chat.pinned ? "Unpin chat" : "Pin chat"}
+        </button>
+        <button type="button" disabled={savingArchive} className="flex items-center gap-3 rounded-lg px-4 py-2 text-sm hover:bg-selected focus-visible:bg-selected"
+          onClick={() => { menu.current?.hidePopover(); void toggleArchive(); }}>
+          {chat.archived ? <ArrowUUpLeftIcon aria-hidden size={18} /> : <ArchiveBoxIcon aria-hidden size={18} />}
+          {chat.archived ? "Unarchive chat" : "Archive chat"}
         </button>
       </div>
       <button
@@ -208,6 +219,7 @@ const ChatRow = memo(function ChatRow({
         <span aria-hidden className={`size-3 rounded-full border-2 border-current ${chat.unreadReminder ? "bg-current" : ""}`} />
       </button>
       {pinError && <p role="alert" className="text-sm text-red-300">{pinError}</p>}
+      {archiveError && <p role="alert" className="text-sm text-red-300">{archiveError}</p>}
       {reminderError && <p role="alert" className="text-sm text-red-300">Could not save reminder.</p>}
     </div>
   );
@@ -225,6 +237,7 @@ const ChatList = memo(function ChatList({
   typingContactId,
   blueTickEnabled,
   setChatPinned,
+  setChatArchived,
   loadCurrentChat,
 }: {
   chats: Chat[];
@@ -238,6 +251,7 @@ const ChatList = memo(function ChatList({
   typingContactId?: string;
   blueTickEnabled: boolean;
   setChatPinned: ReturnType<typeof useChats>["setChatPinned"];
+  setChatArchived: ReturnType<typeof useChats>["setChatArchived"];
   loadCurrentChat: ChatRowProps["loadCurrentChat"];
 }) {
   const [pagination, setPagination] = useState({ search, count: CHAT_PAGE_SIZE });
@@ -291,6 +305,7 @@ const ChatList = memo(function ChatList({
         typingMatchesLastSender={Boolean(lastMessage && typingContactId === lastMessage.contactId)}
         blueTickEnabled={blueTickEnabled}
         setChatPinned={setChatPinned}
+        setChatArchived={setChatArchived}
         loadCurrentChat={loadCurrentChat}
       />
     );
@@ -374,6 +389,7 @@ function Chats({ selectedTab }: { selectedTab: string }) {
     filter,
     search,
     setChatPinned,
+    setChatArchived,
     updateFilter,
     updateSearch,
     chats: { filtered, isLoading, error },
@@ -513,6 +529,7 @@ function Chats({ selectedTab }: { selectedTab: string }) {
           typingContactId={contact?.typing ? contact.id : undefined}
           blueTickEnabled={blueTickEnabled}
           setChatPinned={setChatPinned}
+          setChatArchived={setChatArchived}
           loadCurrentChat={loadCurrentChat}
         />
       </section>

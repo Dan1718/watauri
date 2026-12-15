@@ -7,7 +7,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { BackendChat, BackendMessage, BackendUser, listBackendChats, loadGroupChat, setBackendChatPinned, setBackendChatMuted } from "../backend";
+import { BackendChat, BackendMessage, BackendUser, listBackendChats, loadGroupChat, setBackendChatArchived, setBackendChatPinned, setBackendChatMuted } from "../backend";
 import { getDisplayNameFromJid, normalizeJid } from "../utils";
 import { useChatPollingActive } from "../hooks/use-chat-polling-active";
 import { useRealtime } from "./realtime-provider";
@@ -81,7 +81,7 @@ export const ChatsContext = createContext<
       setChatUnreadCount: (chatId: string, unreadCount: number) => void;
       setChatPinned: (chatId: string, pinned: boolean) => Promise<void>;
       setChatMuted: (chatId: string, muted: boolean) => Promise<void>;
-      setChatArchived: (chatId: string, archived: boolean) => void;
+      setChatArchived: (chatId: string, archived: boolean) => Promise<void>;
       setOpenGroup: (id: string | null) => void;
       chats: Chats;
     }
@@ -246,7 +246,6 @@ export default function ChatsProvider({ children }: PropsWithChildren) {
   }, [openGroup, realtime.subscribe]);
   const readRevisionRef = useRef(new Map<string, number>());
   const unreadCountsRef = useRef(new Map<string, number>());
-  const archivedOverridesRef = useRef(new Map<string, boolean>());
 
   const updateFilter = useCallback((filter: string) => {
     setFilter(filter as Filters);
@@ -267,14 +266,6 @@ export default function ChatsProvider({ children }: PropsWithChildren) {
     }));
   }, []);
 
-  const setChatArchived = useCallback((chatId: string, archived: boolean) => {
-    archivedOverridesRef.current.set(chatId, archived);
-    setChatState((prev) => ({
-      ...prev,
-      complete: prev.complete.map((chat) => chat.id === chatId ? { ...chat, archived } : chat),
-    }));
-  }, []);
-
   const drainUpdates = useCallback(async function drain() {
     // An unscoped invalidation supersedes any queued individual updates.
     if (fetchInFlightRef.current) return;
@@ -292,8 +283,7 @@ export default function ChatsProvider({ children }: PropsWithChildren) {
           chat = { ...chat, unreadCount: unreadCountsRef.current.get(chat.id) ?? chat.unreadCount };
           chat.read = chat.unreadCount === 0;
         }
-        const archived = archivedOverridesRef.current.get(chat.id);
-        return archived === undefined ? chat : { ...chat, archived };
+        return chat;
       });
       loadedRef.current = true;
       setChatState((prev) => {
@@ -319,6 +309,11 @@ export default function ChatsProvider({ children }: PropsWithChildren) {
     pending.current.add(loadedRef.current ? id ?? "" : "");
     return drainUpdates();
   }, [drainUpdates]);
+
+  const setChatArchived = useCallback(async (chatId: string, archived: boolean) => {
+    await setBackendChatArchived(chatId, archived);
+    await fetchChats(chatId);
+  }, [fetchChats]);
 
   const setChatPinned = useCallback(async (chatId: string, pinned: boolean) => {
     await setBackendChatPinned(chatId, pinned);

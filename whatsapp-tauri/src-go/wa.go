@@ -166,6 +166,18 @@ func newWAManager(store *UserDataStore) (*WAManager, error) {
 			if syncTiming {
 				log.Printf("[wa] offline sync completed count=%d", v.Count)
 			}
+		case *events.Archive:
+			if wa.store != nil && v.Action != nil && v.Action.Archived != nil {
+				if err := wa.store.applyChatArchive(v.JID, v.Action.GetArchived(), v.Timestamp.UnixMilli()); err != nil {
+					log.Printf("[wa] archive: %v", err)
+				}
+			}
+		case *events.UnarchiveChatsSetting:
+			if wa.store != nil && v.Action != nil && v.Action.UnarchiveChats != nil {
+				if err := wa.store.setAutoUnarchive(v.Action.GetUnarchiveChats(), max(1, v.Timestamp.UnixMilli())); err != nil {
+					log.Printf("[wa] archive setting: %v", err)
+				}
+			}
 		case *events.Pin:
 			if v.Action != nil {
 				if err := wa.store.applyChatPin(v.JID, v.Action.GetPinned(), v.Timestamp.UnixMilli()); err != nil {

@@ -24,7 +24,7 @@ opening its databases, so a second launch on that port exits before starting
 another WhatsApp connection.
 
 
-Base URL: `http://127.0.0.1:8090` for local clients. **Current implementation caveat:** the server actually binds to `:8090` (all interfaces). Middleware sets `Access-Control-Allow-Origin: *`, allows `Content-Type`, and advertises `GET, POST, OPTIONS`; this permissive configuration is a known security issue. This document distinguishes implemented routes from proposed API contracts.
+Base URL: `http://127.0.0.1:8090` for local clients. **Current implementation caveat:** the server actually binds to `:8090` (all interfaces). Middleware sets `Access-Control-Allow-Origin: *`, allows `Content-Type`, and advertises `GET, POST, PUT, OPTIONS`; this permissive configuration is a known security issue. This document distinguishes implemented routes from proposed API contracts.
 
 ## Logging
 
@@ -404,7 +404,7 @@ Advances the read position through the newest matching local message. Omit `mess
 
 ### `PUT /api/chats/:id/archive`
 
-Toggles archive status.
+Sets archive status. Repeating the current state succeeds without a network request.
 
 **Request**
 ```json
@@ -416,10 +416,10 @@ Toggles archive status.
 **Response `204`**
 
 **Behavior**:
-- Persists to local SQLite.
-- Phase 4: Sync via whatsmeow app state mutation when available.
-
-**Status**: Not implemented; proposed contract only.
+- Sends the WhatsApp archive patch before updating SQLite. Archiving clears the pin. Unarchiving does not restore it. Offline changes return 503 and rejected patches return 502. Neither is queued.
+- Linked-device changes update the same state and publish a chat refresh. SQLite stores the latest archive event time so older events and history imports cannot undo a change.
+- The Archived tab counts unread chats, including unread reminders. Both Chat Info and the chat context menu leave the current conversation open.
+- History seeds the WhatsApp auto-unarchive preference in `archive_settings`. Later settings events take precedence. Until the preference is known, chats stay archived. When enabled, new incoming live messages unarchive the chat. Imported history, duplicate messages and outgoing messages do not.
 
 ---
 
@@ -436,7 +436,7 @@ Toggles starred status.
 
 **Response `204`**
 
-**Behavior**: Same as archive — local persistence first, protocol sync when available.
+**Behavior**: Local persistence first, protocol sync when available.
 
 **Status**: Not implemented; proposed contract only.
 
@@ -777,7 +777,7 @@ These are common statuses, not an exhaustive mapping. For example, invalid curso
 
 1. **Phase 3** — SQLite schema, event persistence, real chat/message queries, and SSE invalidations are implemented in part. History sync batches SQLite writes. Historical coverage and group roster reconciliation remain partial.
 
-2. **Phase 4** — Text sending, read receipts, attachment upload/on-demand download, and message reaction sync are implemented. Typing and archive/star are pending.
+2. **Phase 4** — Text sending, read receipts, attachment upload/on-demand download, and message reaction sync are implemented. Archive sync is implemented. Typing and star are pending.
 
 3. **Phase 5** — FTS5 storage/query code exists, but there is no search HTTP endpoint. Desktop and browser bulk downloads use individual attachment requests. Custom groups and general bulk APIs remain pending.
 

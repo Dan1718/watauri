@@ -178,6 +178,13 @@ func newWAManager(store *UserDataStore) (*WAManager, error) {
 					log.Printf("[wa] archive setting: %v", err)
 				}
 			}
+		case *events.DeleteForMe:
+			if wa.store == nil {
+				break
+			}
+			if err := wa.store.changeMessage(v.ChatJID.ToNonAD().String(), messageChange{Kind: "delete", ID: v.MessageID, At: v.Timestamp.UnixMilli()}); err != nil {
+				log.Print(err)
+			}
 		case *events.Pin:
 			if v.Action != nil {
 				if err := wa.store.applyChatPin(v.JID, v.Action.GetPinned(), v.Timestamp.UnixMilli()); err != nil {
@@ -428,6 +435,13 @@ func (wa *WAManager) storeMessageEvent(evt *events.Message, source string) bool 
 func (wa *WAManager) storeMessageEventContext(ctx context.Context, evt *events.Message, source string) (bool, bool) {
 	if evt == nil {
 		return false, false
+	}
+	if c, ok := eventChange(evt); ok {
+		err := wa.store.changeMessage(evt.Info.Chat.ToNonAD().String(), c)
+		if err != nil {
+			log.Print(err)
+		}
+		return err == nil, false
 	}
 	if evt.Message.GetReactionMessage() != nil {
 		chat, err := wa.store.CanonicalDirectChatJID(evt.Info.Chat.ToNonAD().String())

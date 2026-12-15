@@ -77,7 +77,8 @@ function toMessage(message: BackendMessage, fallbackContactId: string): Message 
     id: message.id,
     clientSendId: message.clientSendId,
     contactId: isFromMe ? fallbackContactId : normalizeJid(message.senderId),
-    message: message.text,
+    change: message.change,
+    message: message.change === "revoke" ? (message.isFromMe ? "You deleted this message" : "This message was deleted") : message.text,
     timestamp: message.timestamp,
     isSentFromUser: isFromMe,
     sent: message.status !== "pending",
@@ -88,8 +89,8 @@ function toMessage(message: BackendMessage, fallbackContactId: string): Message 
     mediaType: message.mediaType,
     attachmentName: message.attachmentName,
     chatJid: message.chatJid,
-    ownReaction: message.ownReaction,
-    reactions: groupReactions(message),
+    ownReaction: message.change === "revoke" ? undefined : message.ownReaction,
+    reactions: message.change === "revoke" ? undefined : groupReactions(message),
     quote: message.quote,
     mentionedJids: message.mentionedJids ?? [],
   };
@@ -107,7 +108,7 @@ function sameMessage(a: Message, b: Message) {
   return a.id === b.id && a.contactId === b.contactId && a.message === b.message &&
     a.timestamp === b.timestamp && a.isSentFromUser === b.isSentFromUser &&
     a.read === b.read && a.unread === b.unread && a.sent === b.sent && a.delivered === b.delivered &&
-    a.pending === b.pending &&
+    a.pending === b.pending && a.change === b.change &&
     a.mediaType === b.mediaType && a.attachmentName === b.attachmentName && a.chatJid === b.chatJid &&
     JSON.stringify(a.quote) === JSON.stringify(b.quote) &&
     a.mentionedJids?.length === b.mentionedJids?.length &&
@@ -130,6 +131,11 @@ export function mergeMessages(previous: Message[], incoming: Message[], prepend 
   const previousIds = new Set(previousById.keys());
   const incomingById = new Map(incoming.map((message) => [message.id, message]));
   incomingById.forEach((message, id) => {
+    if (message.change === "delete") {
+      previousById.delete(id);
+      incomingById.delete(id);
+      return;
+    }
     const existing = previousById.get(message.id);
     previousById.set(id, existing && sameMessage(existing, message) ? existing : message);
   });

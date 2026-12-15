@@ -22,7 +22,7 @@ type pinnedMessage struct {
 func (s *UserDataStore) activePins(ctx context.Context, chat string) ([]pinnedMessage, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT p.message_id,COALESCE(m.sender_jid,''),COALESCE(m.text,''),COALESCE(m.media_type,''),COALESCE(m.is_from_me,0),COALESCE(m.mentioned_jids,'[]'),p.expires
  FROM message_pins p LEFT JOIN messages m ON m.chat_jid=p.chat_jid AND m.id=p.message_id
- WHERE p.chat_jid=? AND p.expires>? ORDER BY p.changed DESC,p.message_id LIMIT 3`, chat, time.Now().UnixMilli())
+ WHERE COALESCE(m.change_kind,'') NOT IN ('delete','revoke') AND p.chat_jid=? AND p.expires>? ORDER BY p.changed DESC,p.message_id LIMIT 3`, chat, time.Now().UnixMilli())
 	if err != nil {
 		return nil, err
 	}

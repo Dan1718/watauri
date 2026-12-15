@@ -98,14 +98,15 @@ export default function ChatMessage({
           filename={message.attachmentName} mediaType={message.mediaType} />
       ) : null}
       <div className="flow-root text-sm leading-5 text-white [overflow-wrap:anywhere]">
-        <span data-message-text className="whitespace-pre-wrap">
+        <span data-message-text className={message.change === "revoke" ? "italic text-white/60" : "whitespace-pre-wrap"}>
           <MessageText value={message.message} mentionTargets={mentionTargets}
             resolveLegacyMention={resolveLegacyMention} onOpenMention={onOpenMention} />
         </span>
         <span className="float-right ml-2 mt-1 inline-flex items-center gap-1 whitespace-nowrap text-[11px] leading-4 text-white/60">
           {actions?.pins.some(pin => pin.id === message.id) && <PinIcon label="Pinned" size={14} />}
+          {message.change === "edit" && <span>Edited</span>}
           <span>{formatTime(message.timestamp)}</span>
-          <MessageStatusIcon
+          {message.change !== "revoke" && <MessageStatusIcon
             isSentFromUser={message.isSentFromUser}
             read={message.read}
             delivered={message.delivered}
@@ -113,7 +114,7 @@ export default function ChatMessage({
             pending={message.pending}
             blueTickEnabled={blueTickEnabled}
             isInMessage
-          />
+          />}
         </span>
       </div>
     </div>

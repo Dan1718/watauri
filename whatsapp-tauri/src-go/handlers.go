@@ -193,6 +193,9 @@ func handleMessages(w http.ResponseWriter, r *http.Request) {
 		case "forward":
 			handleForward(w, r, chatID)
 			return
+		case "change":
+			handleMessageChange(w, r, chatID)
+			return
 		case "reactions":
 			handleReaction(w, r, chatID)
 			return

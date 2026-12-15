@@ -56,7 +56,7 @@ func extractQuote(m *waE2E.Message) *Quote {
 
 func (s *UserDataStore) messageTarget(ctx context.Context, chat, id string) (*Quote, error) {
 	q := &Quote{ID: id}
-	err := s.db.QueryRowContext(ctx, `SELECT sender_jid,text,COALESCE(media_type,''),is_from_me FROM messages WHERE chat_jid=? AND id=?`, chat, id).Scan(&q.SenderID, &q.Text, &q.MediaType, &q.FromMe)
+	err := s.db.QueryRowContext(ctx, `SELECT sender_jid,text,COALESCE(media_type,''),is_from_me FROM messages WHERE chat_jid=? AND id=? AND change_kind NOT IN ('delete','revoke')`, chat, id).Scan(&q.SenderID, &q.Text, &q.MediaType, &q.FromMe)
 	return q, err
 }
 

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"go.mau.fi/whatsmeow/proto/waHistorySync"
+	"go.mau.fi/whatsmeow/proto/waWeb"
 	"go.mau.fi/whatsmeow/types"
 	"google.golang.org/protobuf/proto"
 )
@@ -282,6 +283,28 @@ func (wa *WAManager) processHistoryChunk(data *waHistorySync.HistorySync, syncTi
 						log.Print(err)
 					}
 				}
+				info := historymsg.GetMessage()
+				if info.GetMessageStubType() == waWeb.WebMessageInfo_REVOKE || info.GetMessageStubType() == waWeb.WebMessageInfo_ADMIN_REVOKE {
+					if err := wa.store.changeMessage(canonicalChatJID, messageChange{Kind: "revoke", ID: info.GetKey().GetID(), At: int64(info.GetMessageTimestamp()) * 1000}); err != nil {
+						log.Print(err)
+					} else if info.GetMessageTimestamp() > 0 {
+						// A history stub may be the only copy of a revoked message.
+						key := info.GetKey()
+						sender := key.GetParticipant()
+						if sender == "" {
+							sender = info.GetParticipant()
+						}
+						if sender == "" && !key.GetFromMe() {
+							sender = chatJID.String()
+						}
+						status := "received"
+						if key.GetFromMe() {
+							status = "sent"
+						}
+						historyMessages = append(historyMessages, Message{ID: key.GetID(), ChatJID: canonicalChatJID, SenderID: sender, IsFromMe: key.GetFromMe(), Timestamp: time.Unix(int64(info.GetMessageTimestamp()), 0).Format(time.RFC3339), Status: status})
+					}
+					continue
+				}
 				evt, err := wa.client.ParseWebMessage(chatJID, historymsg.GetMessage())
 				if err != nil {
 					log.Printf("[wa] failed to parse history message in %s: %v ", chatJID, err)
@@ -291,6 +314,12 @@ func (wa *WAManager) processHistoryChunk(data *waHistorySync.HistorySync, syncTi
 				if evt == nil {
 					log.Printf("[wa] skipped nil parsed history message in %s", chatJID)
 					messagesSkipped++
+					continue
+				}
+				if c, ok := eventChange(evt); ok {
+					if err := wa.store.changeMessage(canonicalChatJID, c); err != nil {
+						log.Print(err)
+					}
 					continue
 				}
 				if evt.Message.GetReactionMessage() != nil {

@@ -60,6 +60,17 @@ export const CurrentChatContext = createContext<undefined | CurrentChat>(
   undefined
 );
 
+function groupReactions({ reactions, ownReaction }: BackendMessage) {
+  if (!reactions) return ownReaction ? [{ emoji: ownReaction, count: 1 }] : undefined;
+  if (!reactions.length) return undefined;
+
+  // Stable sorting keeps the backend's chronological order for ties.
+  const counts = new Map<string, number>();
+  for (const { emoji } of reactions) counts.set(emoji, (counts.get(emoji) ?? 0) + 1);
+  return Array.from(counts, ([emoji, count]) => ({ emoji, count }))
+    .sort((a, b) => b.count - a.count);
+}
+
 function toMessage(message: BackendMessage, fallbackContactId: string): Message {
   const isFromMe = Boolean(message.isFromMe);
   return {
@@ -77,7 +88,8 @@ function toMessage(message: BackendMessage, fallbackContactId: string): Message 
     mediaType: message.mediaType,
     attachmentName: message.attachmentName,
     chatJid: message.chatJid,
-    reactions: message.ownReaction ? [{ emoji: message.ownReaction, count: 1 }] : undefined,
+    ownReaction: message.ownReaction,
+    reactions: groupReactions(message),
     quote: message.quote,
     mentionedJids: message.mentionedJids ?? [],
   };
@@ -100,6 +112,7 @@ function sameMessage(a: Message, b: Message) {
     JSON.stringify(a.quote) === JSON.stringify(b.quote) &&
     a.mentionedJids?.length === b.mentionedJids?.length &&
     (a.mentionedJids ?? []).every((jid, index) => jid === b.mentionedJids?.[index]) &&
+    a.ownReaction === b.ownReaction &&
     (a.reactions === b.reactions || Boolean(a.reactions && b.reactions &&
       a.reactions.length === b.reactions.length && a.reactions.every((reaction, index) =>
         reaction.emoji === b.reactions![index].emoji && reaction.count === b.reactions![index].count)));

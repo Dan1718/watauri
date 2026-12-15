@@ -101,7 +101,6 @@ const MessageRow = memo(function MessageRow({
   blueTickEnabled,
 }: MessageRowProps) {
   const actions = useActions();
-  const hasReactions = Boolean(message.reactions?.length);
 
   return (
     <div
@@ -114,9 +113,9 @@ const MessageRow = memo(function MessageRow({
           actions.reply(message);
         }
       }}
-      className={`group/message flex w-full items-center ${
-        message.isSentFromUser ? "justify-end" : "justify-start"
-      } px-4 ${hasReactions ? "pb-5" : isLast ? "pb-0" : compact ? "pb-0.5" : "pb-3"}`}
+      className={`group/message flex w-full flex-col ${
+        message.isSentFromUser ? "items-end" : "items-start"
+      } px-4 ${message.reactions?.length ? "pb-1" : isLast ? "pb-0" : compact ? "pb-0.5" : "pb-3"}`}
     >
       <div
         className={`relative flex min-w-0 items-center gap-2 ${
@@ -140,13 +139,14 @@ const MessageRow = memo(function MessageRow({
         {!message.isSentFromUser ? (
           <Reaction message={message} />
         ) : null}
-        {hasReactions ? (
-          <MessageReactions
-            reactions={message.reactions!}
-            isSentFromUser={message.isSentFromUser}
-          />
-        ) : null}
       </div>
+      {message.reactions?.length ? (
+        <MessageReactions
+          reactions={message.reactions}
+          ownReaction={message.ownReaction}
+          isSentFromUser={message.isSentFromUser}
+        />
+      ) : null}
     </div>
   );
 });

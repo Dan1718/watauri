@@ -9,6 +9,7 @@ import { useContacts } from "../../hooks/use-contacts";
 import { useProfile } from "../../hooks/use-profile";
 import { normalizeJid } from "../../utils";
 import { resolveMessageIdentity } from "../../utils/message-identity";
+import { MessageText } from "./message-text";
 import { formatText } from "./formatted-text";
 
 const senderColors = [
@@ -56,6 +57,17 @@ export function QuotePreview({ quote }: { quote: Quote }) {
       </span>
     </span>
   );
+}
+
+function PinnedText({ pin }: { pin: Pin }) {
+  const { group } = useCurrentChat();
+  const { getContact } = useContacts();
+  const participants = Object.values(group?.contacts ?? {}).filter(c => c !== undefined);
+  return <MessageText
+    value={pin.text || (pin.mediaType ? "" : "Message unavailable")}
+    mentionTargets={pin.mentionedJids?.map(jid => resolveMessageIdentity(jid, participants, getContact) ?? { jid })}
+    resolveLegacyMention={id => resolveMessageIdentity(id, participants, getContact, true)}
+  />;
 }
 
 export function MessageActions({ chat, canSend, children }: { chat: string; canSend: boolean; children: ReactNode }) {
@@ -134,18 +146,18 @@ export function MessageActions({ chat, canSend, children }: { chat: string; canS
   const current = pins.length ? pins[index % pins.length] : undefined;
   return (
     <ActionContext.Provider value={{ reply, quote, clear: () => setQuote(undefined), jump, target, pin, pins, canSend, notify }}>
-      {current && <div className="z-20 flex h-10 w-full shrink-0 items-center gap-3 bg-[#1d1f1f] px-4 text-[13px] text-white shadow-sm">
+      {current && <div className="z-20 flex h-10 w-full shrink-0 items-center gap-3 bg-rail px-4 text-[13px] text-white shadow-sm">
         <button type="button" aria-label={`Pinned message ${index % pins.length + 1} of ${pins.length}. Go to message`}
           className="flex h-full min-w-0 flex-1 items-center gap-3 text-left" onClick={() => {
             jump(current.id);
             setIndex((index + 1) % pins.length);
           }}>
           <span className="flex h-7 w-[3px] flex-col gap-[2px]">
-            {pins.map((pin, i) => <span key={pin.id} className={`flex-1 rounded-full ${i === index % pins.length ? "bg-[#21c063]" : "bg-white/30"}`} />)}
+            {pins.map((pin, i) => <span key={pin.id} className={`flex-1 rounded-full ${i === index % pins.length ? "bg-accent" : "bg-white/30"}`} />)}
           </span>
           <PinIcon size={18} />
           <span className="min-w-0 flex-1 truncate">{current.mediaType && <span className="mr-1 capitalize">{current.mediaType}</span>}
-            {formatText(current.text || (current.mediaType ? "" : "Message unavailable"))}</span>
+            <PinnedText pin={current} /></span>
         </button>
         {pins.length > 1 && <button aria-label="Next pinned message" className="py-1 text-[11px] text-white/70"
           onClick={() => setIndex((index + 1) % pins.length)}>{index % pins.length + 1}/{pins.length}</button>}
@@ -200,7 +212,7 @@ export function MessageMenu({ message }: { message: Message }) {
           }
         }}><PinIcon unpin={pinned} />{pinned ? "Unpin" : "Pin"}</button>}
       </div>
-      <dialog ref={dialog} className="m-auto w-[365px] max-w-[92vw] rounded-2xl bg-[#242626] p-6 text-white shadow-xl backdrop:bg-black/70">
+      <dialog ref={dialog} className="m-auto w-[365px] max-w-[92vw] rounded-2xl bg-raised p-6 text-white shadow-xl backdrop:bg-black/70">
         <form method="dialog" onSubmit={event => {
           if ((event.nativeEvent as SubmitEvent).submitter?.getAttribute("value") === "pin")
             actions.pin(message.id, Number(new FormData(event.currentTarget).get("seconds")));
@@ -208,10 +220,10 @@ export function MessageMenu({ message }: { message: Message }) {
           <h2 className="mb-3 text-xl font-medium">Pin message</h2>
           <p className="mb-3 text-sm text-white/65">How long should this message stay pinned for everyone in the chat?</p>
           {[86400, 604800, 2592000].map((duration, i) => <label key={duration} className="flex items-center py-3 text-[15px]">
-            <input className="mr-4 size-5 accent-[#21c063]" type="radio" name="seconds" defaultChecked={i === 1} value={duration} />
+            <input className="mr-4 size-5 accent-accent" type="radio" name="seconds" defaultChecked={i === 1} value={duration} />
             {["24 hours", "7 days", "30 days"][i]}
           </label>)}
-          <div className="mt-6 flex items-center justify-end gap-3 text-sm font-medium"><button className="rounded-full px-4 py-2 text-[#21c063] hover:bg-white/5" value="cancel">Cancel</button><button className="rounded-full bg-[#21c063] px-5 py-2 text-black" value="pin">Pin</button></div>
+          <div className="mt-6 flex items-center justify-end gap-3 text-sm font-medium"><button className="rounded-full px-4 py-2 text-accent hover:bg-white/5" value="cancel">Cancel</button><button className="rounded-full bg-accent px-5 py-2 text-black" value="pin">Pin</button></div>
         </form>
       </dialog>
     </div>

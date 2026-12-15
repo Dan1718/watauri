@@ -15,11 +15,12 @@ import (
 
 type pinnedMessage struct {
 	Quote
-	Expires int64 `json:"expires"`
+	MentionedJIDs []string `json:"mentionedJids"`
+	Expires       int64    `json:"expires"`
 }
 
 func (s *UserDataStore) activePins(ctx context.Context, chat string) ([]pinnedMessage, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT p.message_id,COALESCE(m.sender_jid,''),COALESCE(m.text,''),COALESCE(m.media_type,''),COALESCE(m.is_from_me,0),p.expires
+	rows, err := s.db.QueryContext(ctx, `SELECT p.message_id,COALESCE(m.sender_jid,''),COALESCE(m.text,''),COALESCE(m.media_type,''),COALESCE(m.is_from_me,0),COALESCE(m.mentioned_jids,'[]'),p.expires
  FROM message_pins p LEFT JOIN messages m ON m.chat_jid=p.chat_jid AND m.id=p.message_id
  WHERE p.chat_jid=? AND p.expires>? ORDER BY p.changed DESC,p.message_id LIMIT 3`, chat, time.Now().UnixMilli())
 	if err != nil {
@@ -29,9 +30,11 @@ func (s *UserDataStore) activePins(ctx context.Context, chat string) ([]pinnedMe
 	pins := []pinnedMessage{}
 	for rows.Next() {
 		var p pinnedMessage
-		if err = rows.Scan(&p.ID, &p.SenderID, &p.Text, &p.MediaType, &p.FromMe, &p.Expires); err != nil {
+		var mentions string
+		if err = rows.Scan(&p.ID, &p.SenderID, &p.Text, &p.MediaType, &p.FromMe, &mentions, &p.Expires); err != nil {
 			return nil, err
 		}
+		p.MentionedJIDs = decodeMentionedJIDs(mentions)
 		pins = append(pins, p)
 	}
 	return pins, rows.Err()

@@ -49,6 +49,7 @@ export type CurrentChat = CurrentChatData & {
   canUseWhatsApp: boolean;
   loadTarget?: (id: string) => Promise<void>;
   loadOlderMessages: () => Promise<void>;
+  loadLatestMessages: () => Promise<void>;
   loadNewerMessages?: () => Promise<void>;
   markVisibleMessagesRead: (chatId: string, ids: string[]) => void;
   markEntireChatRead: (chatId: string) => void;
@@ -196,11 +197,14 @@ export default function CurrentChatProvider({ children, canUseWhatsApp = true }:
   chatsRef.current = complete;
   currentChatRef.current = currentChat;
 
-  const requestPage = useCallback(async (chatId: string, direction: "initial" | "newer" | "older" | "forward", target?: string) => {
+  const requestPage = useCallback(async (chatId: string, direction: "initial" | "latest" | "newer" | "older" | "forward", target?: string) => {
+    const selection = selectionVersionRef.current;
     while (requestRef.current) {
       if (direction === "newer" || direction === "forward") return;
       await requestRef.current.done;
     }
+    if (direction === "latest" && selection !== selectionVersionRef.current) return;
+    const replaceWindow = direction === "initial" || direction === "latest";
     const cached = cacheRef.current.get(chatId);
     if (direction === "older" && (!cached?.hasMore || !cached.nextCursor)) return;
 
@@ -210,7 +214,7 @@ export default function CurrentChatProvider({ children, canUseWhatsApp = true }:
     let finishRequest!: () => void;
     const done = new Promise<void>((resolve) => { finishRequest = resolve; });
     requestRef.current = { chatId, controller, done };
-    if (direction === "initial") {
+    if (replaceWindow) {
       setCurrentChat((prev) => prev.chatId === chatId ? { ...prev, isLoading: true, error: null } : prev);
     }
 
@@ -240,7 +244,7 @@ export default function CurrentChatProvider({ children, canUseWhatsApp = true }:
       const visiblePage = direction === "newer" && current?.newerCursor && lastTimelineMessage
         ? incoming.filter((message) => compareMessages(message, lastTimelineMessage) <= 0)
         : incoming;
-      const candidate: CachedMessages = direction === "initial" || !current
+      const candidate: CachedMessages = replaceWindow || !current
         ? {
             messages: mergeMessages(
               current?.messages.filter((message) => message.pending) ?? [],
@@ -533,6 +537,13 @@ export default function CurrentChatProvider({ children, canUseWhatsApp = true }:
     await promise;
   }, [requestPage]);
 
+  const loadLatestMessages = useCallback(async () => {
+    const chatId = currentChatRef.current.chatId;
+    if (chatId && cacheRef.current.get(chatId)?.newerCursor) {
+      await requestPage(chatId, "latest");
+    }
+  }, [requestPage]);
+
   const loadNewerMessages = useCallback(async () => {
     const chatId = currentChatRef.current.chatId;
     if (!chatId) return;
@@ -615,8 +626,8 @@ export default function CurrentChatProvider({ children, canUseWhatsApp = true }:
   }, [canUseWhatsApp]);
 
   const value = useMemo(
-    () => ({ ...currentChat, canUseWhatsApp, loadCurrentChat, sendMessage, loadTarget, loadOlderMessages, loadNewerMessages, markVisibleMessagesRead, markEntireChatRead }),
-    [currentChat, canUseWhatsApp, loadCurrentChat, sendMessage, loadTarget, loadOlderMessages, loadNewerMessages, markVisibleMessagesRead, markEntireChatRead]
+    () => ({ ...currentChat, canUseWhatsApp, loadCurrentChat, sendMessage, loadTarget, loadOlderMessages, loadLatestMessages, loadNewerMessages, markVisibleMessagesRead, markEntireChatRead }),
+    [currentChat, canUseWhatsApp, loadCurrentChat, sendMessage, loadTarget, loadOlderMessages, loadLatestMessages, loadNewerMessages, markVisibleMessagesRead, markEntireChatRead]
   );
 
   return (

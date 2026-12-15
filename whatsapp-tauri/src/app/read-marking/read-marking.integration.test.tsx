@@ -419,3 +419,28 @@ test("sending a reply keeps the quote through acknowledgement and transmits raw 
   expect(current.messages.find(m => m.id === "sent")?.quote).toEqual(quote);
   expect(current.messages.some(m => m.pending)).toBe(false);
 });
+
+test("jump to latest replaces the unread window without walking forward or marking it read", async () => {
+  groupWindow = true;
+  await render();
+  await open("a");
+  expect(current.hasNewerMessages).toBe(true);
+  const base = globalThis.fetch;
+  const queries: string[] = [];
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(String(input));
+    if (url.pathname !== "/api/chats/a") return base(input, init);
+    queries.push(url.search);
+    return Response.json({
+      messages: [{ id: "a-500", senderId: "sender", text: "last", timestamp: "2026-01-02T00:00:00Z", status: "received" }],
+      nextCursor: "older", latestCursor: "revision-500", hasMore: true,
+    });
+  }) as typeof fetch;
+  await act(async () => current.loadLatestMessages());
+  expect(queries).toEqual(["?limit=100"]);
+  expect(current.messages.map(message => message.id)).toEqual(["a-500"]);
+  expect(current.hasNewerMessages).toBe(false);
+  expect(current.hasMoreMessages).toBe(true);
+  expect(current.unreadAnchorMessageId).toBeNull();
+  expect(requests).toEqual([]);
+});

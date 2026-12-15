@@ -8,8 +8,8 @@ export default function TabPanel() {
   const { isNewChatWindowOpen } = useNewChat();
 
   return (
-    <section className="col-span-7 h-full w-full relative bg-[#161717] border-r-[1px] border-white/10 flex flex-col overflow-hidden">
-      <TabPanelSwitcher />
+    <section className="col-span-7 h-full w-full relative bg-panel border-r-[1px] border-white/10 flex flex-col overflow-hidden">
+      <div className="h-full" inert={isNewChatWindowOpen}><TabPanelSwitcher /></div>
       {isNewChatWindowOpen ? <NewChatWindow /> : null}
     </section>
   );

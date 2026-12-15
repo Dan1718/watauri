@@ -11,8 +11,8 @@ export default function TabIcons() {
   const { selectedTab, selectTab, topTabs } = useTab();
 
   return (
-    <section className="flex flex-col justify-between items-center w-full h-full bg-[#1D1F1F] border-r-[1px] border-white/10">
-      <section className="flex flex-col justify-between items-center gap-2 py-4">
+    <section className="flex flex-col justify-between items-center w-full h-full bg-rail border-r-[1px] border-white/10">
+      <section className="flex flex-col justify-between items-center gap-1.5 py-3">
         {topTabs.map((tab: string, index: number) => (
           <TooltipWrapper
             key={index}
@@ -31,12 +31,12 @@ export default function TabIcons() {
         >
           <div
             className={`size-6 ${
-              selectedTab === "ai" ? "border-blue-500" : "border-blue-500/80"
-            } border-4 bg-transparent rounded-full`}
+              selectedTab === "ai" ? "opacity-100" : "opacity-85"
+            } bg-[conic-gradient(#4285ff,#a27aff,#e386fc,#39caff,#4285ff)] mask-radial-[closest-side] mask-radial-from-transparent mask-radial-from-60% mask-radial-to-black mask-radial-to-65% rounded-full`}
           ></div>
         </TooltipWrapper>
       </section>
-      <section className="flex flex-col justify-between items-center gap-2 py-4">
+      <section className="flex flex-col justify-between items-center gap-1.5 py-3">
         <TooltipWrapper
           selected={selectedTab === "archived"}
           onClick={() => selectTab("archived")}
@@ -52,7 +52,7 @@ export default function TabIcons() {
         >
           <TabIcon tab="settings" />
         </TooltipWrapper>
-        <TooltipWrapper tab="profile" onClick={() => selectTab("profile")}>
+        <TooltipWrapper selected={selectedTab === "profile"} tab="profile" onClick={() => selectTab("profile")}>
           <Profile url={avatarUrl} />
         </TooltipWrapper>
       </section>

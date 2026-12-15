@@ -1,6 +1,6 @@
 "use client";
 
-import { PropsWithChildren, useRef, useState } from "react";
+import { PropsWithChildren, useState } from "react";
 
 type TooltipWrapperProps = {
   selected?: boolean;
@@ -18,28 +18,7 @@ export default function TooltipWrapper({
   children,
   showTooltip = true,
 }: PropsWithChildren<TooltipWrapperProps>) {
-  const position = "right";
-  const offset = 4;
-  const wrapperRef = useRef<HTMLButtonElement | null>(null);
   const [isHovering, setIsHovering] = useState(false);
-
-  const tooltipPositionStyles = () => {
-    if (position === "right") {
-      return {
-        left: wrapperRef.current
-          ? wrapperRef.current.getBoundingClientRect().right
-          : 0,
-      };
-    }
-    return {};
-  };
-
-  const getOffset = () => {
-    if (position === "right") {
-      return `ml-${offset}`;
-    }
-    return "";
-  };
 
   return (
     <button
@@ -49,15 +28,15 @@ export default function TooltipWrapper({
         selected ? "bg-[#343535]" : "bg-transparent"
       } hover:bg-[#343535] rounded-full outline-none cursor-pointer relative`}
       onClick={onClick}
-      onMouseOver={() => setIsHovering(true)}
+      onMouseEnter={() => setIsHovering(true)}
       onMouseLeave={() => setIsHovering(false)}
-      ref={wrapperRef}
+      aria-label={tab}
+      aria-pressed={selected || undefined}
     >
       {children}
       {showTooltip && isHovering && (
         <div
-          className={`absolute ${getOffset()} bg-white text-xs font-semibold py-1 px-2 rounded-full capitalize z-50`}
-          style={tooltipPositionStyles()}
+          className={`pointer-events-none absolute left-full ml-3 whitespace-nowrap bg-white text-black text-xs font-semibold py-1 px-2 rounded-full capitalize z-50`}
         >
           {tab}
         </div>

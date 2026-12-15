@@ -40,6 +40,7 @@ test("opens a notification chat queued before the frontend started and handles l
       chatId: "project@g.us", contact: null, group: null, messages: [], page: 0,
       unreadCount: 0, isLoading: false, error: null, hasMoreMessages: false, unreadAnchorMessageId: null,
       loadCurrentChat, sendMessage: () => false, canUseWhatsApp: true, loadOlderMessages: async () => {},
+      loadLatestMessages: async () => {},
       markVisibleMessagesRead: () => {}, markEntireChatRead: () => {},
     };
     await act(async () => root.render(

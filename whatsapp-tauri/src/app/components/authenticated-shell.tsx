@@ -68,7 +68,7 @@ export default function AuthenticatedShell({ connectionStatus }: { connectionSta
                 <NewChatProvider>
                   <NotificationChatRouter />
                   {connectionStatus !== "connected" && (
-                    <p className="pointer-events-none fixed bottom-2 left-2 z-50 rounded bg-[#242626] px-2 py-1 text-xs text-white" role="status">
+                    <p className="pointer-events-none fixed bottom-2 left-2 z-50 rounded bg-raised px-2 py-1 text-xs text-white" role="status">
                       {connectionStatus === "client_outdated" ? "WhatsApp update required" : "WhatsApp offline"}
                     </p>
                   )}

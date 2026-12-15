@@ -54,7 +54,7 @@ export default function Profile({
     }
     return (
       <div className="w-full h-full bg-[#454646] overflow-hidden flex justify-center items-center">
-        <UserIcon className={`text-white size-8`} weight="fill" />
+        <UserIcon className={`text-white/65 size-[62%]`} weight="fill" />
       </div>
     );
   };

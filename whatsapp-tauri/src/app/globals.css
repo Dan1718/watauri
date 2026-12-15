@@ -1,7 +1,20 @@
 @import "tailwindcss";
 
+@theme {
+  --color-panel: #161717;
+  --color-rail: #1d1f1f;
+  --color-raised: #242626;
+  --color-selected: #2e2f2f;
+  --color-incoming: #242626;
+  --color-outgoing: #144d37;
+  --color-accent: #21c063;
+  --color-secondary: #abacac;
+  --color-receipt: #53bdeb;
+}
+
 :root {
-  --hover-background: #2e2f2f;
+  color-scheme: dark;
+  --hover-background: var(--color-selected);
 }
 
 * {
@@ -17,15 +30,42 @@ html, body {
 body {
   margin: 0;
   font-family: "Segoe UI", Roboto, system-ui, sans-serif;
-  background: #161717;
+  background: var(--color-panel);
 }
 
-button:not(:disabled):hover,
-a:hover,
-[role="button"]:hover,
-.cursor-pointer:hover {
-  background-color: var(--hover-background);
-  cursor: pointer;
+@layer base {
+  :where(button:enabled, [role="button"], a) {
+    cursor: pointer;
+  }
+
+  :where(button:enabled, [role="button"]):hover {
+    background-color: var(--hover-background);
+  }
+}
+
+button:focus-visible, [role="separator"]:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+}
+
+.message-start::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  width: 9px;
+  height: 12px;
+  background-color: inherit;
+  clip-path: path("M9 0H1.6Q-0.5 0 0.8 2L9 12Z");
+}
+
+.message-start.bg-incoming {
+  border-top-left-radius: 0;
+  &::before { left: -8px; }
+}
+
+.message-start.bg-outgoing {
+  border-top-right-radius: 0;
+  &::before { right: -8px; transform: scaleX(-1); }
 }
 
 button.green-action:not(:disabled):hover {
@@ -44,19 +84,13 @@ button.selected-filter:not(:disabled):hover {
   background-color: #34d399;
 }
 
-.material-symbols-outlined {
-  font-variation-settings: "FILL" 0, "wght" 400, "GRAD" 0, "opsz" 24;
-  font-size: 22px;
-  line-height: 1;
-}
-
 .composer-action-button:not(:disabled):hover {
   background-color: var(--hover-background);
 }
 
 .composer-action-button.is-send,
 .composer-action-button.is-send:not(:disabled):hover {
-  background-color: #21c063;
+  background-color: var(--color-accent);
   color: #081c15;
 }
 
@@ -68,7 +102,7 @@ button.selected-filter:not(:disabled):hover {
 }
 
 .voice-recording-pill.is-recording {
-  border-color: #21c063;
+  border-color: var(--color-accent);
   animation: voice-border-in 300ms ease both;
 }
 
@@ -79,7 +113,7 @@ button.selected-filter:not(:disabled):hover {
 .voice-recording-pill::before {
   position: absolute;
   inset: -4px;
-  border: 6px solid #21c063;
+  border: 6px solid var(--color-accent);
   border-radius: inherit;
   content: "";
   filter: blur(12px);
@@ -131,11 +165,11 @@ button.selected-filter:not(:disabled):hover {
 
 @keyframes voice-border-in {
   from { border-color: transparent; }
-  to { border-color: #21c063; }
+  to { border-color: var(--color-accent); }
 }
 
 @keyframes voice-border-out {
-  from { border-color: #21c063; }
+  from { border-color: var(--color-accent); }
   to { border-color: transparent; }
 }
 

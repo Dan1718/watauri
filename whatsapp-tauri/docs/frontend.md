@@ -30,9 +30,13 @@ Hover over a bubble or focus its action button with the keyboard. The chevron st
 
 - **Reply** or double-click the bubble to quote it. Cancel with the × button or Escape. If suggestions are open, dismiss those first. Switching chats clears the reply.
 - **Copy** copies the message text, including formatting markers.
-- **Pin** opens the duration picker for 24 hours, 7 days or 30 days. The default is 7 days. Use **Unpin** on a pinned message. The banner shows the active pin and lets you cycle through multiple pins.
+- **Pin** opens the duration picker for 24 hours, 7 days or 30 days. The default is 7 days. Use **Unpin** on a pinned message. The banner resolves mentions from the pin’s ordered mention IDs even when the original message is outside the loaded history. Click the banner to jump to the original or use the counter to cycle through pins.
 - Click a quote or pinned banner to jump to and highlight its original. If needed, the frontend requests a page around the message ID. A missing original leaves the stored quote readable.
 
 ## Inline formatting
 
 The composer styles text as you type and dims recognized delimiters. Sent messages hide those delimiters. Use `*bold*`, `_italic_`, `~strikethrough~`, single backticks for inline code or triple backticks for monospace. Start lines with `- ` or `* ` for bullets, `1. ` for numbered items or `> ` for a block quote. A block quote does not link to another message.
+
+### Jump to latest
+
+The down arrow jumps to the newest message. If the current window has a forward cursor, the client requests the latest page without an anchor or cursor and replaces the window before scrolling. Manual scrolling still follows the forward cursor. The existing focused, visible bottom-of-chat check controls whole-chat read marking.

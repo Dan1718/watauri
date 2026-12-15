@@ -11,13 +11,13 @@ export default function TabActivePanel() {
 
   return (
     <div className="relative h-full w-full">
-      <section id="active-chat-panel" tabIndex={-1} className={`absolute inset-0 outline-none bg-black/90 ${showChat ? "visible" : "invisible pointer-events-none"}`}>
+      <section id="active-chat-panel" tabIndex={-1} className={`absolute inset-0 outline-none bg-rail ${showChat ? "visible" : "invisible pointer-events-none"}`}>
         <MemoizedCurrentChat />
       </section>
       {!showChat ? (
-        <section className="absolute inset-0 flex flex-col items-center justify-center gap-4 bg-black/90">
-          <GearSixIcon className="size-10 text-gray-400" />
-          <p className="text-white text-3xl capitalize">{selectedTab}</p>
+        <section className="absolute inset-0 flex flex-col items-center justify-center gap-4 bg-rail">
+          <GearSixIcon className="size-16 text-secondary" />
+          <p className="text-white text-[28px] font-light capitalize">{selectedTab}</p>
         </section>
       ) : null}
     </div>

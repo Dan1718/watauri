@@ -17,11 +17,11 @@ export default function SyncIndicator() {
   const metrics = sync.metrics;
 
   return (
-    <div className="mx-2 shrink-0 rounded-xl bg-[#21c063]/[0.08] px-3 py-2.5 text-white">
+    <div className="mx-2 shrink-0 rounded-xl bg-accent/[0.08] px-3 py-2.5 text-white">
       <div className="flex items-center gap-2 text-sm font-medium" role="status">
         {done
-          ? <CheckCircleIcon aria-hidden weight="fill" className="size-4 text-[#21c063]" />
-          : <ArrowsClockwiseIcon aria-hidden className="size-4 text-[#21c063] motion-safe:animate-spin" />}
+          ? <CheckCircleIcon aria-hidden weight="fill" className="size-4 text-accent" />
+          : <ArrowsClockwiseIcon aria-hidden className="size-4 text-accent motion-safe:animate-spin" />}
         {label}
         {!done && percent !== undefined && <span className="ml-auto tabular-nums">{percent}%</span>}
       </div>
@@ -35,7 +35,7 @@ export default function SyncIndicator() {
       {!done && (
         <div role="progressbar" aria-label={label} aria-valuenow={percent}
           className="mt-2 h-1 overflow-hidden rounded-full bg-white/10">
-          <div className={`h-full rounded-full bg-[#21c063] ${percent === undefined
+          <div className={`h-full rounded-full bg-accent ${percent === undefined
             ? "sync-indeterminate w-1/3" : "motion-safe:transition-[width]"}`}
             style={percent === undefined ? undefined : { width: `${percent}%` }} />
         </div>

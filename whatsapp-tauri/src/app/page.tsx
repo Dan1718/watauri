@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 
 const AuthenticatedShell = dynamic(() => import("./components/authenticated-shell"), {
   ssr: false,
-  loading: () => <main className="h-full w-full bg-[#141414]" />,
+  loading: () => <main className="h-full w-full bg-panel" />,
 });
 
 const API_BASE = "http://localhost:8090";
@@ -73,10 +73,10 @@ export default function Home() {
   }, []);
 
   if (!auth) {
-    return <main className="grid h-full place-items-center bg-[#141414] text-white" role="status">Starting WaTauri…</main>;
+    return <main className="grid h-full place-items-center bg-panel text-white" role="status">Starting WaTauri…</main>;
   }
   if (!auth.paired && auth.error) {
-    return <main className="grid h-full place-items-center bg-[#141414] px-6 text-center text-white" role="status">{auth.error}</main>;
+    return <main className="grid h-full place-items-center bg-panel px-6 text-center text-white" role="status">{auth.error}</main>;
   }
   if (!auth.paired) {
     return <LoginScreen qrCode={auth.qr || null} status={auth.error || auth.status} />;
@@ -87,17 +87,17 @@ export default function Home() {
 
 function LoginScreen({ qrCode, status }: { qrCode: string | null; status: string }) {
   return (
-    <main className="flex h-full w-full items-center justify-center bg-[#141414] text-white">
-      <section className="grid w-full max-w-5xl grid-cols-1 items-center gap-12 rounded-3xl border border-white/10 bg-[#1b1b1b] p-10 md:grid-cols-2 md:p-16">
+    <main className="grid h-full w-full place-items-center overflow-y-auto p-5 bg-panel text-white">
+      <section className="grid w-full max-w-4xl grid-cols-1 items-center gap-8 rounded-2xl border border-white/10 bg-rail p-6 md:grid-cols-[1fr_auto] md:p-12">
         <div className="space-y-8">
           <div>
-            <h1 className="text-3xl font-semibold">Use WhatsApp on your computer</h1>
-            <p className="mt-4 text-lg text-white/60">Pair your account with this device securely using a QR code.</p>
+            <h1 className="text-[28px] font-normal">Link your WhatsApp account</h1>
+            <p className="mt-4 text-base text-secondary">Scan the QR code with your phone to use WhatsApp on this computer.</p>
           </div>
-          <ol className="space-y-5 text-white/65">
+          <ol className="space-y-5 text-white/85">
             <li>1. Open WhatsApp on your phone</li>
             <li>2. Tap Menu or Settings and select Linked Devices</li>
-            <li>3. Point your phone to this screen to capture the code</li>
+            <li>3. Tap Link a device and scan this QR code</li>
           </ol>
         </div>
         <div className="flex flex-col items-center gap-6">
@@ -105,12 +105,12 @@ function LoginScreen({ qrCode, status }: { qrCode: string | null; status: string
             {qrCode ? (
               // ponytail: backend returns a QR data URL; next/image does not help here.
               // eslint-disable-next-line @next/next/no-img-element
-              <img alt="QR Code" className="h-64 w-64" src={qrCode} />
+              <img alt="QR Code" className="aspect-square w-56 max-w-full" src={qrCode} />
             ) : (
-              <div className="flex h-64 w-64 items-center justify-center text-sm text-black/50">Loading QR...</div>
+              <div className="flex aspect-square w-56 max-w-full items-center justify-center text-sm text-black/50">Loading QR...</div>
             )}
           </div>
-          <p className="rounded-full bg-white/10 px-4 py-2 text-sm capitalize text-white/70">{status}</p>
+          <p className="text-sm text-secondary" role="status">{status.replaceAll("_", " ")}</p>
         </div>
       </section>
     </main>

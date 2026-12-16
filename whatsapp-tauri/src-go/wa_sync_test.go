@@ -20,6 +20,7 @@ import (
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/proto/waHistorySync"
+	"go.mau.fi/whatsmeow/proto/waWeb"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 	"google.golang.org/protobuf/proto"
@@ -37,6 +38,54 @@ func TestExtractMentionedJIDsPreservesOrderAndSkipsQuotedMessage(t *testing.T) {
 	}}
 	got := extractMentionedJIDs(msg)
 	failf(t, !slices.Equal(got, []string{"first@lid", "second@s.whatsapp.net"}), "extractMentionedJIDs() = %#v", got)
+}
+
+func TestMessageFromEventExtractsGroupMentionsWrappedMessagesAndEveryoneFlags(t *testing.T) {
+	groupChat, directChat := parseTestJID(t, "999@g.us"), parseTestJID(t, "555@s.whatsapp.net")
+	sender := parseTestJID(t, "111@lid")
+
+	wrapped := &waE2E.Message{GroupMentionedMessage: &waE2E.FutureProofMessage{Message: &waE2E.Message{
+		ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+			Text: proto.String("@120363430025782169@g.us any idea? Ask @111 and @everyone"),
+			ContextInfo: &waE2E.ContextInfo{
+				MentionedJID:   []string{"111@lid", "120363430025782169@g.us"},
+				GroupMentions:  []*waE2E.GroupMention{{GroupJID: proto.String("120363430025782169@g.us"), GroupSubject: proto.String("Core Team")}, {GroupJID: proto.String("bad@s.whatsapp.net"), GroupSubject: proto.String("Invalid")}},
+				NonJIDMentions: proto.Uint32(1),
+				QuotedMessage: &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+					Text:        proto.String("quoted"),
+					ContextInfo: &waE2E.ContextInfo{GroupMentions: []*waE2E.GroupMention{{GroupJID: proto.String("888@g.us"), GroupSubject: proto.String("Quoted")}}, NonJIDMentions: proto.Uint32(1)},
+				}},
+			},
+		},
+	}}}
+	msg, ok := messageFromEvent(&events.Message{
+		Info:    types.MessageInfo{MessageSource: types.MessageSource{Chat: groupChat, Sender: sender, IsGroup: true}, ID: "m-wrapped", Timestamp: time.Unix(1700000000, 0)},
+		Message: wrapped,
+	})
+	failf(t, !ok || msg.Text != "@120363430025782169@g.us any idea? Ask @111 and @everyone", "msg=%+v ok=%v", msg, ok)
+	failf(t, !slices.Equal(msg.MentionedJIDs, []string{"111@lid"}), "group JID leaked into mentionedJIDs: %#v", msg.MentionedJIDs)
+	failf(t, len(msg.GroupMentions) != 1 || msg.GroupMentions[0] != (GroupMention{GroupJID: "120363430025782169@g.us", GroupSubject: "Core Team"}), "groupMentions=%#v", msg.GroupMentions)
+	failIf(t, !msg.MentionsEveryone, "expected MentionsEveryone from ContextInfo.NonJIDMentions=1")
+
+	// History sync SourceWebMsg.NonJIDMentions=1 in group chat, vs bit-0 unset (2), vs direct chat.
+	histMsg, ok := messageFromEvent(&events.Message{
+		Info:         types.MessageInfo{MessageSource: types.MessageSource{Chat: groupChat, Sender: sender, IsGroup: true}, ID: "m-hist", Timestamp: time.Unix(1700000001, 0)},
+		Message:      &waE2E.Message{Conversation: proto.String("Hey @all")},
+		SourceWebMsg: &waWeb.WebMessageInfo{NonJIDMentions: proto.Uint32(1)},
+	})
+	failf(t, !ok || !histMsg.MentionsEveryone, "expected MentionsEveryone from WebMessageInfo.NonJIDMentions=1: %+v", histMsg)
+
+	otherBit, ok := messageFromEvent(&events.Message{
+		Info:    types.MessageInfo{MessageSource: types.MessageSource{Chat: groupChat, Sender: sender, IsGroup: true}, ID: "m-bit2", Timestamp: time.Unix(1700000002, 0)},
+		Message: &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: proto.String("@all"), ContextInfo: &waE2E.ContextInfo{NonJIDMentions: proto.Uint32(2)}}},
+	})
+	failf(t, !ok || otherBit.MentionsEveryone, "non-bit-0 NonJIDMentions should not set MentionsEveryone: %+v", otherBit)
+
+	directMsg, ok := messageFromEvent(&events.Message{
+		Info:    types.MessageInfo{MessageSource: types.MessageSource{Chat: directChat, Sender: directChat}, ID: "m-dm", Timestamp: time.Unix(1700000003, 0)},
+		Message: &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: proto.String("@everyone"), ContextInfo: &waE2E.ContextInfo{NonJIDMentions: proto.Uint32(1)}}},
+	})
+	failf(t, !ok || directMsg.MentionsEveryone, "direct chat should never set MentionsEveryone: %+v", directMsg)
 }
 
 func TestStartPairingFailuresRestoreUnauthenticatedState(t *testing.T) {

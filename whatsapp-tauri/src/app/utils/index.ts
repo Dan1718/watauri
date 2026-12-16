@@ -115,7 +115,19 @@ export function resolveMessageIdentity(identifier: string, participants: Identit
 }
 
 export const resolveMentions = (mentionedJids: string[] | undefined, participants: Identity[], getContact: Lookup) =>
-  (mentionedJids ?? []).map((jid) => resolveMessageIdentity(jid, participants, getContact) ?? { jid });
+  (mentionedJids ?? [])
+    .filter((jid) => !normalizeJid(jid).toLowerCase().endsWith("@g.us"))
+    .map((jid) => resolveMessageIdentity(jid, participants, getContact) ?? { jid });
+
+export function resolveGroupMention(groupJid: string, chats: Chat[]) {
+  const normalized = normalizeJid(groupJid).toLowerCase();
+  if (!normalized.endsWith("@g.us")) return undefined;
+  const group = chats.find((c) => normalizeJid(c.id).toLowerCase() === normalized && c.group);
+  if (!group) return undefined;
+  const fallbackId = getDisplayNameFromJid(group.id);
+  const name = group.groupName && group.groupName !== fallbackId ? group.groupName : undefined;
+  return { groupJid: group.id, name, isMember: group.isMember !== false };
+}
 
 export function resolveChatContact(id: string, p: BackendUser | undefined, getContact: Lookup): Contact & { rank?: number } {
   const { contact, name, pushName } = selectNames(p, lookupContacts(p, [id], getContact)), phone = p?.phoneNumber || contact?.phone, phoneJid = p?.phoneJid || contact?.phoneJid;

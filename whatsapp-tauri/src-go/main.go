@@ -143,25 +143,32 @@ type Reaction struct {
 	Timestamp int64  `json:"timestamp"`
 }
 
+type GroupMention struct {
+	GroupJID     string `json:"groupJid"`
+	GroupSubject string `json:"groupSubject,omitempty"`
+}
+
 type Message struct {
-	Change         string     `json:"change,omitempty"`
-	Reactions      []Reaction `json:"reactions"`
-	OwnReaction    string     `json:"ownReaction,omitempty"`
-	Quote          *Quote     `json:"quote,omitempty"`
-	Unread         bool       `json:"unread"`
-	ID             string     `json:"id"`
-	ClientSendID   string     `json:"clientSendId,omitempty"`
-	ChatJID        string     `json:"chatJid"`
-	SenderID       string     `json:"senderId"`
-	Text           string     `json:"text"`
-	Timestamp      string     `json:"timestamp"`
-	Status         string     `json:"status"`
-	MediaType      string     `json:"mediaType,omitempty"`
-	AttachmentName string     `json:"attachmentName,omitempty"`
-	MediaPayload   []byte     `json:"-"`
-	IsFromMe       bool       `json:"isFromMe"`
-	MentionedJIDs  []string   `json:"mentionedJids"`
-	Revision       int64      `json:"-"`
+	Change           string         `json:"change,omitempty"`
+	Reactions        []Reaction     `json:"reactions"`
+	OwnReaction      string         `json:"ownReaction,omitempty"`
+	Quote            *Quote         `json:"quote,omitempty"`
+	Unread           bool           `json:"unread"`
+	ID               string         `json:"id"`
+	ClientSendID     string         `json:"clientSendId,omitempty"`
+	ChatJID          string         `json:"chatJid"`
+	SenderID         string         `json:"senderId"`
+	Text             string         `json:"text"`
+	Timestamp        string         `json:"timestamp"`
+	Status           string         `json:"status"`
+	MediaType        string         `json:"mediaType,omitempty"`
+	AttachmentName   string         `json:"attachmentName,omitempty"`
+	MediaPayload     []byte         `json:"-"`
+	IsFromMe         bool           `json:"isFromMe"`
+	MentionedJIDs    []string       `json:"mentionedJids"`
+	GroupMentions    []GroupMention `json:"groupMentions,omitempty"`
+	MentionsEveryone bool           `json:"mentionsEveryone,omitempty"`
+	Revision         int64          `json:"-"`
 }
 
 type Profile struct {
@@ -219,6 +226,7 @@ type Chat struct {
 	GroupMetadata                                                           *GroupMetadata `json:"groupMetadata,omitempty"`
 	LastMessageID, LastMessageText, LastMessageTimestamp, LastMessageSender string         `json:"-"`
 	CanSend                                                                 bool           `json:"canSend"`
+	IsMember                                                                *bool          `json:"isMember,omitempty"`
 	PinChangedAt                                                            int64          `json:"pinChangedAt"`
 	IsPinned                                                                bool           `json:"isPinned"`
 	UnreadReminder                                                          bool           `json:"unreadReminder"`

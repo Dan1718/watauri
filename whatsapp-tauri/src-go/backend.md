@@ -31,7 +31,7 @@ Account-scoped `/api/*` routes require a verified paired session (`401` otherwis
 ### `GET /api/chats`
 Returns stored chats (excluding `status@broadcast`), ordered by pins (`pinChangedAt DESC`, `jid ASC`) then latest message timestamp descending.
 - `?summary=1`: omits group rosters; `?id=...` (repeatable up to 200): fetches specific chats.
-- Direct-chat names resolve in saved-name → usable push-name → phone-number order. Group chats include `groupMetadata` and `participants` (with `rank`: `0` member, `1` admin, `2` superadmin, plus phone/LID aliases).
+- Direct-chat names resolve in saved-name → usable push-name → phone-number order. Group chats include `groupMetadata`, `isMember` (`false` when deleted, the bound account has a departure record, or a link-only community subgroup stub has no participants or messages yet), and `participants` (with `rank`: `0` member, `1` admin, `2` superadmin, plus phone/LID aliases), and `lastMessage` preserves `mentionedJids`, `groupMentions`, and `mentionsEveryone`.
 - Live leaves record `participant_departures` so stale history/snapshots cannot resurrect departed members; live joins clear departures. Reconnect snapshots commit up to 32 members/tx.
 - Unread counts derive from the forward-only `(last_read_timestamp, last_read_message_id)` boundary over incoming rows; `unreadReminder` is stored independently.
 
@@ -47,7 +47,7 @@ Serves locally cached raster avatars by opaque 32-hex asset ID (`X-Content-Type-
 ### `GET /api/chats/:id`
 Returns cursor-paginated `MessagePage` (`messages`, `nextCursor`, `latestCursor`, `olderCursor`, `newerCursor`, `hasMore`, `hasOlder`, `hasNewer`, optional `anchorMessageId`), ordered oldest-to-newest.
 - Query params: `limit` (1–200, default 100), `before` (older time cursor), `after` (revision delta or `afterTime` cursor), `anchor=oldestUnread` or `anchor=message:<id>` (404 if missing).
-- Messages include `quote`, ordered `mentionedJids`, `reactions` (array of `{emoji, senderId, timestamp}`), `ownReaction`, `change` (`edit`|`revoke`|`delete` in delta queries), `mediaType`, and `attachmentName`.
+- Messages include `quote`, ordered `mentionedJids`, `groupMentions` (`[{groupJid, groupSubject?}]` extracted from `ContextInfo.groupMentions`, unwrapping `GroupMentionedMessage` envelopes), `mentionsEveryone` (boolean derived from bit 0 of `ContextInfo.nonJIDMentions` / `WebMessageInfo.nonJIDMentions` in group chats), `reactions` (array of `{emoji, senderId, timestamp}`), `ownReaction`, `change` (`edit`|`revoke`|`delete` in delta queries), `mediaType`, and `attachmentName`.
 
 ### `GET /api/messages/search`
 Full-text FTS5 search over local non-deleted messages (excluding `status@broadcast`), sorted newest-first.
@@ -60,7 +60,7 @@ Sends text or a staged attachment (`mediaId` from `POST /api/media/upload`) with
 ### Message Actions
 - `POST /api/chats/:id/change`: `{"kind":"edit"|"delete"|"revoke","id":"...","text":"...","mentions":[]}`. Enforces ownership, 15m edit / 48h revoke windows, and app-state delete-for-me; `pending_changes` reconciles out-of-order events.
 - `POST /api/chats/:id/reactions`: `{"id":"...","emoji":"👍"}` (empty string removes). Stored in `reactions` keyed by `(chat_jid, target, reactor)` with timestamp ordering.
-- `GET` / `POST /api/chats/:id/pins`: returns up to 3 active pins; `POST {"id":"...","seconds":0|86400|604800|2592000}` checks group permissions, enforces 3-pin limit (`409`), and syncs natively.
+- `GET` / `POST /api/chats/:id/pins`: returns up to 3 active pins (preserving `mentionedJids`, `groupMentions`, and `mentionsEveryone`); `POST {"id":"...","seconds":0|86400|604800|2592000}` checks group permissions, enforces 3-pin limit (`409`), and syncs natively.
 - `POST /api/chats/:id/forward`: `{"messageIds":[...],"recipients":[...]}` (1–20 unique recipients). Reuses stored media refs (excluding view-once/ephemeral), omits quotes/mentions, returns per-recipient `[{recipient, failed}]`.
 
 ## Chat State & Read Receipts

@@ -10,10 +10,10 @@ import { NotificationChatRouter } from "./components/authenticated-shell";
 import ComposerInput, { toggleStyle } from "./components/tab-active-panel/composer-input";
 import { isJumpToLatestShortcut, MessageList } from "./components/tab-active-panel/current-chat";
 import { MediaSelection } from "./components/tab-active-panel/media";
-import { ForwardDialog, MessageChangeDialog } from "./components/tab-active-panel/message-actions";
-import { SyncIndicator } from "./components/tab-panel/chats";
+import { MessageActions, MessageRow, ForwardDialog, MessageChangeDialog } from "./components/tab-active-panel/message-actions";
+import Chats, { SyncIndicator } from "./components/tab-panel/chats";
 import { CurrentChatContext, type CurrentChat } from "./context/current-chat-provider";
-import { ChatsContext, ContactsContext, ProfileContext, RealtimeProvider, TabContext, type Message } from "./context/providers";
+import { ChatsContext, ContactsContext, ProfileContext, RealtimeProvider, TabContext, type Chat, type Message } from "./context/providers";
 
 async function withDom(extra: Record<string, unknown>, run: (root: Root, host: HTMLElement, dom: Window) => Promise<void>) {
   const dom = new Window({ url: "http://localhost" });
@@ -188,4 +188,101 @@ test("Ctrl+ArrowDown loads latest messages while preserving composer draft even 
     await act(async () => { field.dispatchEvent(shortcut as unknown as Event); });
     expect(shortcut.defaultPrevented).toBe(true); expect(loadLatestMessages).toHaveBeenCalledTimes(1); expect(view.state.doc.toString()).toBe("@ma");
   });
+});
+
+test("chat messages, sidebar previews, and pinned banner resolve group and everyone mentions", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () => Response.json([{
+    id: "pin-1", senderId: "111@lid", text: "@120363430025782169@g.us @all check @111",
+    mentionedJids: ["111@lid"], groupMentions: [{ groupJid: "120363430025782169@g.us", groupSubject: "Core Team" }],
+    mentionsEveryone: true, expires: Date.now() + 60_000,
+  }])) as unknown as typeof fetch;
+  try {
+    await withDom({}, async (root, host) => {
+      const alice = { id: "111@lid", displayName: "Alice", contactAvatar: "", statusMessage: "" };
+      const chatsList: Chat[] = [
+        {
+          id: "active-chat@g.us", contactId: ["111@lid"], group: true, groupName: "Main Group", isMember: true,
+          participants: [{ id: "111@lid", name: "Alice" }], unreadCount: 0, read: true, favorite: false,
+          archived: false, pinned: false, muted: false, canSend: true,
+          messages: [{
+            id: "last-1", contactId: "111@lid", timestamp: "2026-01-01T00:00:00Z", isSentFromUser: false,
+            message: "@120363430025782169@g.us any idea? @everyone",
+            groupMentions: [{ groupJid: "120363430025782169@g.us", groupSubject: "Core Team" }], mentionsEveryone: true,
+          }],
+        },
+        {
+          id: "120363430025782169@g.us", contactId: [], group: true, groupName: "Core Team", isMember: true,
+          participants: [], unreadCount: 3, read: false, favorite: false, archived: false, pinned: false, muted: false, canSend: true,
+          messages: [],
+        },
+      ];
+      const opened: string[] = [];
+      const chatsCtx = {
+        filter: "all", search: "", setChatUnreadCount: () => {}, setChatPinned: async () => {}, setChatMuted: async () => {}, setChatArchived: async () => {},
+        updateFilter: () => {}, updateSearch: () => {}, setOpenGroup: () => {},
+        chats: { complete: chatsList, filtered: chatsList, isLoading: false, error: null },
+      } as unknown as ContextType<typeof ChatsContext>;
+      const contactsCtx = { contacts: [alice], dictionary: [["A", [alice]]] as [string, typeof alice[]][], search: "", error: null, isLoading: false, getContact: (id: string) => (id === alice.id ? alice : undefined), filterContacts: () => {} };
+      const profileCtx = { profile: { id: "me@s.whatsapp.net", name: "Me", pushName: "Me", readReceiptsEnabled: true, blueTickEnabled: true, avatarUrl: "" }, isLoading: false, setReadReceiptsEnabled: () => {} };
+      const currentChat = makeCurrentChat({
+        chatId: "active-chat@g.us",
+        group: { name: "Main Group", avatar: "", contacts: { "111@lid": alice } },
+        messages: [{
+          id: "msg-1", contactId: "111@lid", timestamp: "2026-01-01T00:00:00Z", isSentFromUser: false,
+          message: "@120363430025782169@g.us and @external@g.us and @111 and @everyone",
+          mentionedJids: ["111@lid"],
+          groupMentions: [
+            { groupJid: "120363430025782169@g.us", groupSubject: "Core Team" },
+            { groupJid: "external@g.us", groupSubject: "External Group" },
+          ],
+          mentionsEveryone: true,
+        }],
+      });
+
+      await act(async () => root.render(
+        <RealtimeProvider>
+          <TabContext.Provider value={{ selectedTab: "chats", selectTab: () => {}, topTabs: ["chats"] }}>
+            <ProfileContext.Provider value={profileCtx}>
+              <ContactsContext.Provider value={contactsCtx}>
+                <ChatsContext.Provider value={chatsCtx}>
+                  <CurrentChatContext.Provider value={currentChat}>
+                    <Chats selectedTab="chats" onNewChat={() => {}} />
+                    <MessageActions chat="active-chat@g.us" canSend>
+                      <MessageRow
+                        message={currentChat.messages[0]} isGroup senderName="Alice"
+                        mentionTargets={[{ jid: alice.id, name: alice.displayName }]}
+                        resolveGroupMention={(jid) => { const g = chatsList.find((c) => c.id === jid); return g ? { groupJid: g.id, name: g.groupName, isMember: g.isMember !== false } : undefined; }}
+                        onOpenMention={(jid) => opened.push(jid)}
+                        showSender compact={false} isLast blueTickEnabled
+                      />
+                    </MessageActions>
+                  </CurrentChatContext.Provider>
+                </ChatsContext.Provider>
+              </ContactsContext.Provider>
+            </ProfileContext.Provider>
+          </TabContext.Provider>
+        </RealtimeProvider>,
+      ));
+
+      // Sidebar preview resolves @Core Team and @everyone without raw JID.
+      const sidebar = host.textContent ?? "";
+      expect(sidebar).toContain("@Core Team any idea? @everyone");
+      expect(sidebar).not.toContain("120363430025782169@g.us");
+
+      // Pinned banner resolves @Core Team, @all, and @Alice without nested buttons.
+      const pinBanner = host.querySelector('button[aria-label*="Pinned message"]')!;
+      expect(pinBanner.textContent).toContain("@Core Team @all check @Alice");
+      expect(pinBanner.querySelector("button")).toBeNull();
+
+      // Message row: member group mention is clickable, non-member @External Group and @everyone are spans.
+      const memberBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Open group Core Team"]')!;
+      await act(async () => memberBtn.click());
+      expect(opened).toEqual(["120363430025782169@g.us"]);
+      expect(host.querySelector('button[aria-label*="External Group"]')).toBeNull();
+      expect(host.querySelector('button[aria-label*="everyone"]')).toBeNull();
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

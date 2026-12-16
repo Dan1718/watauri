@@ -25,8 +25,8 @@ import (
 const (
 	afterBoundary   = "(m.timestamp_epoch,m.id) > (COALESCE(c.last_read_timestamp,-9223372036854775808),COALESCE(c.last_read_message_id,''))"
 	unreadCountSQL  = `(SELECT COUNT(*) FROM messages m WHERE m.chat_jid=c.jid AND m.change_kind NOT IN ('delete','revoke') AND m.is_from_me=0 AND ` + afterBoundary + `)`
-	messageSelect   = `SELECT id, sender_jid, text, timestamp, status, COALESCE(media_type,''), is_from_me, COALESCE(mentioned_jids,''), quote, revision, unread, change_kind, attachment_name, ` + reactionColumns + ` FROM message_state m WHERE chat_jid = ?`
-	insertMsgSQL    = `INSERT OR IGNORE INTO messages (id, chat_jid, sender_jid, text, timestamp, timestamp_epoch, status, media_type, is_from_me, mentioned_jids, attachment_name, media_payload, quote, revision) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+	messageSelect   = `SELECT id, sender_jid, text, timestamp, status, COALESCE(media_type,''), is_from_me, COALESCE(mentioned_jids,''), COALESCE(group_mentions,'[]'), COALESCE(mentions_everyone,0), quote, revision, unread, change_kind, attachment_name, ` + reactionColumns + ` FROM message_state m WHERE chat_jid = ?`
+	insertMsgSQL    = `INSERT OR IGNORE INTO messages (id, chat_jid, sender_jid, text, timestamp, timestamp_epoch, status, media_type, is_from_me, mentioned_jids, group_mentions, mentions_everyone, attachment_name, media_payload, quote, revision) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 	archiveConflict = ` ON CONFLICT(jid) DO UPDATE SET is_archived=excluded.is_archived, archive_changed_at=excluded.archive_changed_at,
 		is_pinned=CASE WHEN excluded.is_archived AND chats.pin_changed_at<=excluded.archive_changed_at THEN 0 ELSE chats.is_pinned END,
 		pin_changed_at=CASE WHEN excluded.is_archived THEN max(chats.pin_changed_at,excluded.archive_changed_at) ELSE chats.pin_changed_at END
@@ -257,6 +257,20 @@ func decodeMentionedJIDs(encoded string) []string {
 	}
 	return mentioned
 }
+func encodeGroupMentions(items []GroupMention) (string, error) {
+	if len(items) == 0 {
+		return "[]", nil
+	}
+	raw, err := json.Marshal(items)
+	return string(raw), err
+}
+func decodeGroupMentions(encoded string) []GroupMention {
+	var groups []GroupMention
+	if encoded == "" || encoded == "[]" || json.Unmarshal([]byte(encoded), &groups) != nil || len(groups) == 0 {
+		return nil
+	}
+	return groups
+}
 
 // --- Schema & Migrations ---
 
@@ -321,7 +335,7 @@ func (s *UserDataStore) migrate() error {
 			CREATE TABLE IF NOT EXISTS chats(jid TEXT PRIMARY KEY, name TEXT, avatar TEXT, last_message_id TEXT, last_message_text TEXT, last_message_timestamp TEXT, last_message_timestamp_epoch INTEGER, last_message_sender TEXT, initial_unread INTEGER, is_group INTEGER DEFAULT 0, is_archived INTEGER DEFAULT 0, is_starred INTEGER DEFAULT 0, is_community INTEGER DEFAULT 0, avatar_id TEXT, avatar_picture_id TEXT, avatar_status TEXT, avatar_updated_at TEXT, archive_changed_at INTEGER NOT NULL DEFAULT 0, pin_changed_at INTEGER NOT NULL DEFAULT 0, is_pinned INTEGER NOT NULL DEFAULT 0, unread_reminder INTEGER NOT NULL DEFAULT 0, is_muted INTEGER NOT NULL DEFAULT 0, mute_until TEXT, last_read_timestamp INTEGER, last_read_message_id TEXT, updated_at TEXT);
 			CREATE TABLE IF NOT EXISTS group_metadata(chat_jid TEXT PRIMARY KEY REFERENCES chats(jid) ON DELETE CASCADE, description TEXT, owner_jid TEXT, created_at TEXT, is_locked INTEGER NOT NULL DEFAULT 0, is_announce INTEGER NOT NULL DEFAULT 0, is_ephemeral INTEGER NOT NULL DEFAULT 0, disappearing_timer INTEGER, is_join_approval_required INTEGER NOT NULL DEFAULT 0, parent_group_jid TEXT, linked_parent_jid TEXT, is_default_subgroup INTEGER NOT NULL DEFAULT 0, is_suspended INTEGER NOT NULL DEFAULT 0, is_deleted INTEGER NOT NULL DEFAULT 0);
 			CREATE TABLE IF NOT EXISTS pending_changes(chat TEXT,id TEXT,kind TEXT,at INTEGER,data BLOB,PRIMARY KEY(chat,id));
-			CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY, chat_jid TEXT NOT NULL REFERENCES chats(jid), sender_jid TEXT NOT NULL, text TEXT, timestamp TEXT, timestamp_epoch INTEGER NOT NULL, status TEXT DEFAULT 'sent', media_type TEXT, is_from_me INTEGER DEFAULT 0, mentioned_jids TEXT NOT NULL DEFAULT '[]', attachment_name TEXT NOT NULL DEFAULT '', media_payload BLOB, change_kind TEXT NOT NULL DEFAULT '', changed_at INTEGER NOT NULL DEFAULT 0, own_reaction TEXT NOT NULL DEFAULT '', quote TEXT NOT NULL DEFAULT '', revision INTEGER NOT NULL);
+			CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY, chat_jid TEXT NOT NULL REFERENCES chats(jid), sender_jid TEXT NOT NULL, text TEXT, timestamp TEXT, timestamp_epoch INTEGER NOT NULL, status TEXT DEFAULT 'sent', media_type TEXT, is_from_me INTEGER DEFAULT 0, mentioned_jids TEXT NOT NULL DEFAULT '[]', group_mentions TEXT NOT NULL DEFAULT '[]', mentions_everyone INTEGER NOT NULL DEFAULT 0, attachment_name TEXT NOT NULL DEFAULT '', media_payload BLOB, change_kind TEXT NOT NULL DEFAULT '', changed_at INTEGER NOT NULL DEFAULT 0, own_reaction TEXT NOT NULL DEFAULT '', quote TEXT NOT NULL DEFAULT '', revision INTEGER NOT NULL);
 			CREATE TABLE IF NOT EXISTS contacts(jid TEXT PRIMARY KEY, name TEXT, avatar TEXT, avatar_id TEXT, avatar_picture_id TEXT, avatar_status TEXT, avatar_updated_at TEXT, push_name TEXT, status TEXT);
 			CREATE TABLE IF NOT EXISTS chat_participants(chat_jid TEXT NOT NULL REFERENCES chats(jid), user_jid TEXT NOT NULL REFERENCES contacts(jid), rank INTEGER DEFAULT 0, updated_at TEXT, PRIMARY KEY (chat_jid, user_jid));
 			CREATE TABLE IF NOT EXISTS jid_mappings(lid_jid TEXT PRIMARY KEY, phone_jid TEXT NOT NULL, updated_at TEXT);
@@ -342,7 +356,7 @@ func (s *UserDataStore) migrate() error {
 			"contacts:avatar_picture_id:TEXT", "contacts:avatar_status:TEXT", "contacts:avatar_updated_at:TEXT",
 			"messages:attachment_name:TEXT NOT NULL DEFAULT ''", "messages:media_payload:BLOB", "messages:change_kind:TEXT NOT NULL DEFAULT ''",
 			"messages:changed_at:INTEGER NOT NULL DEFAULT 0", "messages:timestamp_epoch:INTEGER", "messages:revision:INTEGER",
-			"messages:mentioned_jids:TEXT NOT NULL DEFAULT '[]'", "messages:own_reaction:TEXT NOT NULL DEFAULT ''", "messages:quote:TEXT NOT NULL DEFAULT ''",
+			"messages:mentioned_jids:TEXT NOT NULL DEFAULT '[]'", "messages:group_mentions:TEXT NOT NULL DEFAULT '[]'", "messages:mentions_everyone:INTEGER NOT NULL DEFAULT 0", "messages:own_reaction:TEXT NOT NULL DEFAULT ''", "messages:quote:TEXT NOT NULL DEFAULT ''",
 		} {
 			col := strings.SplitN(spec, ":", 3)
 			var exists bool
@@ -724,8 +738,10 @@ func (s *UserDataStore) queryChats(ctx context.Context, ids []string, participan
 	}
 	defer tx.Rollback()
 	q := `SELECT c.jid, c.name, c.avatar,
-		m.id, COALESCE(m.chat_jid,''), COALESCE(m.sender_jid,''), COALESCE(m.text,''), COALESCE(m.timestamp,''), COALESCE(m.status,''), COALESCE(m.media_type,''), COALESCE(m.is_from_me,0), COALESCE(m.mentioned_jids,''), COALESCE(m.change_kind,''), ` + reactionColumns + `,
-		` + unreadCountSQL + `, COALESCE(c.is_group,0), COALESCE(c.is_archived,0), COALESCE(c.is_starred,0), COALESCE(c.is_community,0), c.is_pinned, c.pin_changed_at, COALESCE(c.is_muted,0), c.unread_reminder,
+		m.id, COALESCE(m.chat_jid,''), COALESCE(m.sender_jid,''), COALESCE(m.text,''), COALESCE(m.timestamp,''), COALESCE(m.status,''), COALESCE(m.media_type,''), COALESCE(m.is_from_me,0), COALESCE(m.mentioned_jids,''), COALESCE(m.group_mentions,'[]'), COALESCE(m.mentions_everyone,0), COALESCE(m.change_kind,''), ` + reactionColumns + `,
+		` + unreadCountSQL + `, COALESCE(c.is_group,0),
+		CASE WHEN COALESCE(c.is_group,0)=1 THEN (COALESCE(gm.is_deleted,0)=0 AND NOT EXISTS(SELECT 1 FROM cache_account ca JOIN participant_departures pd ON pd.chat_jid=c.jid WHERE ca.singleton=1 AND ca.jid<>'' AND (pd.user_jid=ca.jid OR pd.user_jid=(SELECT lid_jid FROM jid_mappings WHERE phone_jid=ca.jid) OR pd.user_jid=(SELECT phone_jid FROM jid_mappings WHERE lid_jid=ca.jid))) AND NOT ((COALESCE(gm.parent_group_jid,'')<>'' OR COALESCE(gm.linked_parent_jid,'')<>'') AND COALESCE(c.last_message_id,'')='' AND NOT EXISTS(SELECT 1 FROM messages msg WHERE msg.chat_jid=c.jid) AND NOT EXISTS(SELECT 1 FROM chat_participants cp WHERE cp.chat_jid=c.jid))) ELSE NULL END,
+		COALESCE(c.is_archived,0), COALESCE(c.is_starred,0), COALESCE(c.is_community,0), c.is_pinned, c.pin_changed_at, COALESCE(c.is_muted,0), c.unread_reminder,
 		gm.chat_jid, gm.description, gm.owner_jid, gm.created_at, COALESCE(gm.is_locked,0), COALESCE(gm.is_announce,0), COALESCE(gm.is_ephemeral,0), gm.disappearing_timer, COALESCE(gm.is_join_approval_required,0), gm.parent_group_jid, gm.linked_parent_jid, COALESCE(gm.is_default_subgroup,0), COALESCE(gm.is_suspended,0), COALESCE(gm.is_deleted,0)
 		FROM chats c LEFT JOIN messages m ON m.id = c.last_message_id AND m.chat_jid = c.jid LEFT JOIN group_metadata gm ON gm.chat_jid = c.jid
 		WHERE c.jid <> ? AND ((c.pin_changed_at = 0 AND c.archive_changed_at = 0) OR c.is_pinned OR c.updated_at IS NOT NULL OR gm.chat_jid IS NOT NULL)`
@@ -736,17 +752,18 @@ func (s *UserDataStore) queryChats(ctx context.Context, ids []string, participan
 	chats, err := queryRows(ctx, tx, q+" ORDER BY c.is_pinned DESC, CASE WHEN c.is_pinned THEN c.pin_changed_at END DESC, CASE WHEN c.is_pinned THEN c.jid END, c.last_message_timestamp_epoch DESC", func(r *sql.Rows) (Chat, error) {
 		c := Chat{Participants: []User{}, CanSend: true}
 		var (
-			lastID, gmID *string
-			lastMsg      Message
-			lastMentions string
-			gm           GroupMetadata
+			lastID, gmID      *string
+			lastMsg           Message
+			lastMentions      string
+			lastGroupMentions string
+			gm                GroupMetadata
 		)
 		err := r.Scan(&c.ID, &c.Name, &c.Avatar,
-			&lastID, &lastMsg.ChatJID, &lastMsg.SenderID, &lastMsg.Text, &lastMsg.Timestamp, &lastMsg.Status, &lastMsg.MediaType, &lastMsg.IsFromMe, &lastMentions, &lastMsg.Change, &lastMsg.OwnReaction, (*reactionList)(&lastMsg.Reactions),
-			&c.UnreadCount, &c.IsGroup, &c.IsArchived, &c.IsStarred, &c.IsCommunity, &c.IsPinned, &c.PinChangedAt, &c.IsMuted, &c.UnreadReminder,
+			&lastID, &lastMsg.ChatJID, &lastMsg.SenderID, &lastMsg.Text, &lastMsg.Timestamp, &lastMsg.Status, &lastMsg.MediaType, &lastMsg.IsFromMe, &lastMentions, &lastGroupMentions, &lastMsg.MentionsEveryone, &lastMsg.Change, &lastMsg.OwnReaction, (*reactionList)(&lastMsg.Reactions),
+			&c.UnreadCount, &c.IsGroup, &c.IsMember, &c.IsArchived, &c.IsStarred, &c.IsCommunity, &c.IsPinned, &c.PinChangedAt, &c.IsMuted, &c.UnreadReminder,
 			&gmID, &gm.Description, &gm.OwnerJID, &gm.CreatedAt, &gm.IsLocked, &gm.IsAnnouncement, &gm.IsEphemeral, &gm.DisappearingTimer, &gm.IsJoinApprovalRequired, &gm.ParentGroupJID, &gm.LinkedParentJID, &gm.IsDefaultSubgroup, &gm.IsSuspended, &gm.IsDeleted)
 		if lastID != nil {
-			lastMsg.ID, lastMsg.MentionedJIDs = *lastID, decodeMentionedJIDs(lastMentions)
+			lastMsg.ID, lastMsg.MentionedJIDs, lastMsg.GroupMentions = *lastID, decodeMentionedJIDs(lastMentions), decodeGroupMentions(lastGroupMentions)
 			c.LastMessage = &lastMsg
 		}
 		c.IsFavorite = c.IsStarred
@@ -979,9 +996,10 @@ func (s *UserDataStore) writeRosterBatch(chat string, batch []rosterMember, revi
 // --- Messages & Search ---
 
 type preparedMsg struct {
-	m        Message
-	epoch    int64
-	mentions string
+	m             Message
+	epoch         int64
+	mentions      string
+	groupMentions string
 }
 
 func prepareMessage(m Message) (preparedMsg, error) {
@@ -989,8 +1007,16 @@ func prepareMessage(m Message) (preparedMsg, error) {
 	if err != nil {
 		return preparedMsg{}, err
 	}
-	mentions, err := json.Marshal(m.MentionedJIDs)
-	return preparedMsg{m, epoch, string(mentions)}, err
+	mentionsBytes := []byte("[]")
+	if len(m.MentionedJIDs) > 0 {
+		var err error
+		if mentionsBytes, err = json.Marshal(m.MentionedJIDs); err != nil {
+			return preparedMsg{}, err
+		}
+	}
+	mentions := string(mentionsBytes)
+	groupMentions, err := encodeGroupMentions(m.GroupMentions)
+	return preparedMsg{m, epoch, string(mentions), groupMentions}, err
 }
 func updateChatLastMessage(r *sqlRun, msg Message, epoch int64, op string) {
 	r.exec(`UPDATE chats SET last_message_id=?, last_message_text=?, last_message_timestamp=?, last_message_sender=?, last_message_timestamp_epoch=?, is_group=?, updated_at=? WHERE jid=? AND (last_message_timestamp_epoch IS NULL OR last_message_timestamp_epoch `+op+` ?)`,
@@ -1013,7 +1039,7 @@ func (s *UserDataStore) insertMessageLocked(ctx context.Context, msg Message, li
 	err = s.execTx(ctx, func(tx *sql.Tx) error {
 		r := sqlRun{tx: tx, ctx: ctx}
 		r.exec(`INSERT INTO chats (jid, is_group, updated_at) VALUES (?, ?, ?) ON CONFLICT(jid) DO NOTHING`, msg.ChatJID, strings.HasSuffix(msg.ChatJID, "@g.us"), time.Now().Format(time.RFC3339))
-		if inserted = r.affected(insertMsgSQL, msg.ID, msg.ChatJID, msg.SenderID, msg.Text, msg.Timestamp, p.epoch, msg.Status, msg.MediaType, msg.IsFromMe, p.mentions, msg.AttachmentName, msg.MediaPayload, msg.Quote.encode(), 0) > 0; !inserted && outgoing && r.err == nil {
+		if inserted = r.affected(insertMsgSQL, msg.ID, msg.ChatJID, msg.SenderID, msg.Text, msg.Timestamp, p.epoch, msg.Status, msg.MediaType, msg.IsFromMe, p.mentions, p.groupMentions, msg.MentionsEveryone, msg.AttachmentName, msg.MediaPayload, msg.Quote.encode(), 0) > 0; !inserted && outgoing && r.err == nil {
 			r.do(advanceOutgoingStatus(ctx, tx, msg.ID, msg.Status))
 		}
 		if inserted && r.err == nil {
@@ -1069,11 +1095,11 @@ func (s *UserDataStore) InsertHistoryMessagesContext(ctx context.Context, messag
 			if m.ChatJID != chatJID {
 				return fmt.Errorf("history message chat %q does not match conversation %q", m.ChatJID, chatJID)
 			}
-			if r.affected(insertMsgSQL, m.ID, chatJID, m.SenderID, m.Text, m.Timestamp, item.epoch, m.Status, m.MediaType, m.IsFromMe, item.mentions, m.AttachmentName, m.MediaPayload, m.Quote.encode(), firstRev+int64(i)) == 0 {
+			if r.affected(insertMsgSQL, m.ID, chatJID, m.SenderID, m.Text, m.Timestamp, item.epoch, m.Status, m.MediaType, m.IsFromMe, item.mentions, item.groupMentions, m.MentionsEveryone, m.AttachmentName, m.MediaPayload, m.Quote.encode(), firstRev+int64(i)) == 0 {
 				if r.err != nil {
 					return r.err
 				}
-				if m.Quote != nil {
+				if m.Quote != nil || len(m.MentionedJIDs) > 0 || len(m.GroupMentions) > 0 || m.MentionsEveryone {
 					backfills = append(backfills, i)
 				}
 				continue
@@ -1087,7 +1113,19 @@ func (s *UserDataStore) InsertHistoryMessagesContext(ctx context.Context, messag
 			r.do(seedHistoryPosition(tx, chatJID, false))
 		}
 		for _, i := range backfills {
-			r.exec(`UPDATE messages SET quote=?,revision=? WHERE chat_jid=? AND id=? AND quote='' AND change_kind IN ('','edit')`, prepared[i].m.Quote.encode(), firstRev+int64(i), chatJID, prepared[i].m.ID)
+			item := prepared[i]
+			if item.m.Quote != nil {
+				r.exec(`UPDATE messages SET quote=?,revision=? WHERE chat_jid=? AND id=? AND quote='' AND change_kind IN ('','edit')`, item.m.Quote.encode(), firstRev+int64(i), chatJID, item.m.ID)
+			}
+			if len(item.m.MentionedJIDs) > 0 || len(item.m.GroupMentions) > 0 || item.m.MentionsEveryone {
+				r.exec(`UPDATE messages SET
+					mentioned_jids=CASE WHEN mentioned_jids IN ('','[]','null') AND ?1<>'[]' THEN ?1 ELSE mentioned_jids END,
+					group_mentions=CASE WHEN group_mentions IN ('','[]','null') AND ?2<>'[]' THEN ?2 ELSE group_mentions END,
+					mentions_everyone=CASE WHEN mentions_everyone=0 AND ?3=1 THEN 1 ELSE mentions_everyone END,
+					revision=?4
+					WHERE chat_jid=?5 AND id=?6 AND change_kind='' AND ((mentioned_jids IN ('','[]','null') AND ?1<>'[]') OR (group_mentions IN ('','[]','null') AND ?2<>'[]') OR (mentions_everyone=0 AND ?3=1))`,
+					item.mentions, item.groupMentions, item.m.MentionsEveryone, firstRev+int64(i), chatJID, item.m.ID)
+			}
 		}
 		if latest != nil {
 			updateChatLastMessage(&r, latest.m, latest.epoch, "<")
@@ -1167,12 +1205,13 @@ func (s *UserDataStore) queryMessageSlice(ctx context.Context, chatJID, where, o
 	}
 	msgs, err := queryRows(ctx, s.db, messageSelect+where+orderBy+` LIMIT ?`, func(r *sql.Rows) (Message, error) {
 		m := Message{ChatJID: chatJID}
-		var mentions, quote string
-		err := r.Scan(&m.ID, &m.SenderID, &m.Text, &m.Timestamp, &m.Status, &m.MediaType, &m.IsFromMe, &mentions, &quote, &m.Revision, &m.Unread, &m.Change, &m.AttachmentName, &m.OwnReaction, (*reactionList)(&m.Reactions))
+		var mentions, groupMentions, quote string
+		err := r.Scan(&m.ID, &m.SenderID, &m.Text, &m.Timestamp, &m.Status, &m.MediaType, &m.IsFromMe, &mentions, &groupMentions, &m.MentionsEveryone, &quote, &m.Revision, &m.Unread, &m.Change, &m.AttachmentName, &m.OwnReaction, (*reactionList)(&m.Reactions))
 		if q := new(Quote); quote != "" && json.Unmarshal([]byte(quote), q) == nil && q.ID != "" {
 			m.Quote = q
 		}
 		m.MentionedJIDs = decodeMentionedJIDs(mentions)
+		m.GroupMentions = decodeGroupMentions(groupMentions)
 		return m, err
 	}, append(append([]any{chatJID}, extraArgs...), limit+1)...)
 	if err != nil {

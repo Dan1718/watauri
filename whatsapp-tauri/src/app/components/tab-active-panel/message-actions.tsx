@@ -3,12 +3,12 @@ import { ArrowBendUpLeftIcon, ArrowBendUpRightIcon, ArrowRightIcon, CaretDownIco
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { changeMessage, changePin, forwardMessages, getPins, sendReaction, type ForwardResult, type Pin, type Quote } from "../../backend";
 import { isUnreadInbound, useCurrentChat } from "../../context/current-chat-provider";
-import { useChats, useContacts, useProfile, useRealtime, type Chat, type Contact, type Message } from "../../context/providers";
-import { contactMatches, formatTime, getDisplayNameFromJid, normalizeJid, openPopover, resolveMentions, resolveMessageIdentity, toMs, useAsyncAction } from "../../utils";
+import { ChatsContext, useChats, useContacts, useProfile, useRealtime, type Chat, type Contact, type Message } from "../../context/providers";
+import { contactMatches, formatTime, getDisplayNameFromJid, normalizeJid, openPopover, resolveGroupMention, resolveMentions, resolveMessageIdentity, toMs, useAsyncAction } from "../../utils";
 import { MessageStatusIcon, Profile } from "../ui";
 import ComposerInput, { EmojiPicker, serializeMentions, type Mention } from "./composer-input";
 import { MediaPreview, saveFile } from "./media";
-import { formatText, MessageText, type MentionTarget } from "./message-text";
+import { formatText, MessageText, type GroupMentionTarget, type MentionTarget } from "./message-text";
 
 const LIMIT = 20;
 const SENDER_COLORS = ["text-pink-400", "text-sky-300", "text-teal-300", "text-amber-300", "text-green-300"];
@@ -171,6 +171,8 @@ export function QuotePreview({ quote }: { quote: Quote }) {
 
 export function MessageActions({ chat, canSend, children }: { chat: string; canSend: boolean; children: ReactNode }) {
   const { subscribe } = useRealtime(), { group, messages, loadTarget, searchTarget } = useCurrentChat(), { getContact } = useContacts();
+  const chatsContext = useContext(ChatsContext);
+  const completeChats = chatsContext?.chats.complete ?? [];
   const [changeTarget, setChangeTarget] = useState<{ targets: Message[]; editing: boolean }>(), [reactionTarget, pickReaction] = useState<Message>();
   const [selection, setSelection] = useState<string[]>(), [forwarding, forward] = useState<string[]>(), [quote, setQuote] = useState<Quote>();
   const [target, setTarget] = useState<{ id: string }>(), [pins, setPins] = useState<Pin[]>([]), [index, setIndex] = useState(0);
@@ -243,7 +245,7 @@ export function MessageActions({ chat, canSend, children }: { chat: string; canS
             <PushPinIcon aria-hidden size={18} weight="fill" className="shrink-0 text-[#a8adb0]" />
             <span className="min-w-0 flex-1 truncate">
               {current.mediaType && <span className="mr-1 capitalize">{current.mediaType}</span>}
-              <MessageText value={current.text || (current.mediaType ? "" : "Message unavailable")} mentionTargets={resolveMentions(current.mentionedJids, participants, getContact)} resolveLegacyMention={(id) => resolveMessageIdentity(id, participants, getContact, true)} />
+              <MessageText value={current.text || (current.mediaType ? "" : "Message unavailable")} mentionTargets={resolveMentions(current.mentionedJids, participants, getContact)} groupMentions={current.groupMentions} mentionsEveryone={current.mentionsEveryone} resolveLegacyMention={(id) => resolveMessageIdentity(id, participants, getContact, true)} resolveGroupMention={(groupJid) => resolveGroupMention(groupJid, completeChats)} />
             </span>
           </button>
           {pins.length > 1 && <button type="button" aria-label="Next pinned message" className="py-1 text-[11px] text-white/70" onClick={() => setIndex((index + 1) % pins.length)}>{index % pins.length + 1}/{pins.length}</button>}
@@ -340,9 +342,10 @@ function AttachmentDownload({ chatJid, id, filename, mediaType }: { chatJid?: st
   );
 }
 
-export const MessageRow = memo(function MessageRow({ message, isGroup, senderName, senderAvatar, mentionTargets, resolveLegacyMention, onOpenMention, showSender, blueTickEnabled, compact, isLast }: {
+export const MessageRow = memo(function MessageRow({ message, isGroup, senderName, senderAvatar, mentionTargets, resolveLegacyMention, resolveGroupMention, onOpenMention, showSender, blueTickEnabled, compact, isLast }: {
   message: Message; isGroup: boolean; senderName?: string; senderAvatar?: string; mentionTargets?: MentionTarget[];
-  resolveLegacyMention?: (id: string) => MentionTarget | undefined; onOpenMention: (jid: string) => void; showSender: boolean; blueTickEnabled: boolean; compact: boolean; isLast: boolean;
+  resolveLegacyMention?: (id: string) => MentionTarget | undefined; resolveGroupMention?: (groupJid: string) => GroupMentionTarget | undefined;
+  onOpenMention: (jid: string) => void; showSender: boolean; blueTickEnabled: boolean; compact: boolean; isLast: boolean;
 }) {
   const actions = useActions(), selected = actions?.selection?.includes(message.id), selectable = actions?.selection && canForward(message);
   const bubble = (
@@ -355,7 +358,7 @@ export const MessageRow = memo(function MessageRow({ message, isGroup, senderNam
       {message.mediaType && <AttachmentDownload key={message.id} chatJid={message.chatJid} id={message.id} filename={message.attachmentName} mediaType={message.mediaType} />}
       <div className="flow-root text-sm leading-5 text-white [overflow-wrap:anywhere]">
         <span data-message-text className={message.change === "revoke" ? "italic text-white/60" : "whitespace-pre-wrap"}>
-          <MessageText value={message.message} mentionTargets={mentionTargets} resolveLegacyMention={resolveLegacyMention} onOpenMention={onOpenMention} />
+          <MessageText value={message.message} mentionTargets={mentionTargets} groupMentions={message.groupMentions} mentionsEveryone={message.mentionsEveryone} resolveLegacyMention={resolveLegacyMention} resolveGroupMention={resolveGroupMention} onOpenMention={onOpenMention} />
         </span>
         <span className="float-right ml-2 mt-1 inline-flex items-center gap-1 whitespace-nowrap text-[11px] leading-4 text-white/60">
           {actions?.pins.some((p) => p.id === message.id) && <PushPinIcon aria-label="Pinned" role="img" size={14} weight="fill" className="shrink-0 text-[#a8adb0]" />}

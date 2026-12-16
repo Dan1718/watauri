@@ -710,13 +710,69 @@ func (wa *WAManager) storeMessageEventContext(ctx context.Context, evt *events.M
 	}
 	return true, inserted
 }
+type mentionMetadata struct {
+	mentionedJIDs    []string
+	groupMentions    []GroupMention
+	mentionsEveryone bool
+}
+
+func unwrapIncomingMessage(m *waE2E.Message) (*waE2E.Message, bool, bool) {
+	var viewOnce, ephemeral bool
+	for range 8 {
+		if m == nil {
+			break
+		}
+		switch {
+		case m.GetGroupMentionedMessage().GetMessage() != nil:
+			m = m.GetGroupMentionedMessage().GetMessage()
+		case m.GetEphemeralMessage().GetMessage() != nil:
+			ephemeral = true
+			m = m.GetEphemeralMessage().GetMessage()
+		case m.GetViewOnceMessage().GetMessage() != nil:
+			viewOnce = true
+			m = m.GetViewOnceMessage().GetMessage()
+		case m.GetViewOnceMessageV2().GetMessage() != nil:
+			viewOnce = true
+			m = m.GetViewOnceMessageV2().GetMessage()
+		case m.GetViewOnceMessageV2Extension().GetMessage() != nil:
+			viewOnce = true
+			m = m.GetViewOnceMessageV2Extension().GetMessage()
+		case m.GetDocumentWithCaptionMessage().GetMessage() != nil:
+			m = m.GetDocumentWithCaptionMessage().GetMessage()
+		case m.GetLottieStickerMessage().GetMessage() != nil:
+			m = m.GetLottieStickerMessage().GetMessage()
+		case m.GetBotInvokeMessage().GetMessage() != nil:
+			m = m.GetBotInvokeMessage().GetMessage()
+		case m.GetDeviceSentMessage().GetMessage() != nil:
+			m = m.GetDeviceSentMessage().GetMessage()
+		default:
+			return m, viewOnce, ephemeral
+		}
+	}
+	return m, viewOnce, ephemeral
+}
+
+func normalizeGroupMentionJID(raw string) string {
+	jid, err := types.ParseJID(strings.TrimSpace(raw))
+	if err != nil || jid.User == "" || jid.Server != types.GroupServer {
+		return ""
+	}
+	return jid.ToNonAD().String()
+}
+
 func messageFromEvent(evt *events.Message) (Message, bool) {
 	if evt == nil || evt.Message == nil {
 		return Message{}, false
 	}
-	text := messageText(evt.Message)
-	mediaType, caption, name, payload := attachmentFromMessage(evt.Message, !evt.IsViewOnce && !evt.IsEphemeral)
-	if text == "" && !evt.IsViewOnce {
+	wire, wrappedViewOnce, wrappedEphemeral := unwrapIncomingMessage(evt.Message)
+	if wire == nil {
+		return Message{}, false
+	}
+	isViewOnce := evt.IsViewOnce || wrappedViewOnce
+	isEphemeral := evt.IsEphemeral || wrappedEphemeral
+	text := messageText(wire)
+	mediaType, caption, name, payload := attachmentFromMessage(wire, !isViewOnce && !isEphemeral)
+	if text == "" && !isViewOnce {
 		text = caption
 	}
 	if text == "" && mediaType == "" {
@@ -726,36 +782,68 @@ func messageFromEvent(evt *events.Message) (Message, bool) {
 	if evt.Info.IsFromMe {
 		status = "sent"
 	}
+	meta := extractMentionMetadata(wire, evt.SourceWebMsg)
 	return Message{
 		ID: evt.Info.ID, ChatJID: evt.Info.Chat.String(), SenderID: evt.Info.Sender.String(),
 		Text: text, Timestamp: evt.Info.Timestamp.Format(time.RFC3339), Status: status,
 		MediaType: mediaType, AttachmentName: name, MediaPayload: payload, IsFromMe: evt.Info.IsFromMe,
-		Quote: extractQuote(evt.Message), MentionedJIDs: extractMentionedJIDs(evt.Message),
+		Quote: extractQuote(wire), MentionedJIDs: meta.mentionedJIDs, GroupMentions: meta.groupMentions,
+		MentionsEveryone: meta.mentionsEveryone && evt.Info.Chat.Server == types.GroupServer,
 	}, true
 }
 
-func extractMentionedJIDs(message *waE2E.Message) []string {
-	out := []string{}
+func extractMentionMetadata(message *waE2E.Message, webMsg *waWeb.WebMessageInfo) mentionMetadata {
+	out := mentionMetadata{mentionedJIDs: []string{}}
+	if (webMsg.GetNonJIDMentions() & 1) != 0 {
+		out.mentionsEveryone = true
+	}
+	message, _, _ = unwrapIncomingMessage(message)
 	if message == nil {
 		return out
 	}
+	seenGroupMentions := map[string]bool{}
+	var fallbackGroupJIDs []string
 	message.ProtoReflect().Range(func(f protoreflect.FieldDescriptor, v protoreflect.Value) bool {
 		if f.Kind() != protoreflect.MessageKind || f.IsList() {
 			return true
 		}
 		p := v.Message()
 		if cf := p.Descriptor().Fields().ByName("contextInfo"); cf != nil && p.Has(cf) {
-			ci := p.Get(cf).Message()
-			if mf := ci.Descriptor().Fields().ByName("mentionedJID"); mf != nil && ci.Has(mf) {
-				list := ci.Get(mf).List()
-				for i := range list.Len() {
-					out = append(out, list.Get(i).String())
+			if ci, ok := p.Get(cf).Message().Interface().(*waE2E.ContextInfo); ok && ci != nil {
+				for _, jid := range ci.GetMentionedJID() {
+					if groupJID := normalizeGroupMentionJID(jid); groupJID != "" {
+						fallbackGroupJIDs = append(fallbackGroupJIDs, groupJID)
+						continue
+					}
+					out.mentionedJIDs = append(out.mentionedJIDs, jid)
+				}
+				for _, gm := range ci.GetGroupMentions() {
+					if gm == nil {
+						continue
+					}
+					if groupJID := normalizeGroupMentionJID(gm.GetGroupJID()); groupJID != "" {
+						seenGroupMentions[groupJID] = true
+						out.groupMentions = append(out.groupMentions, GroupMention{GroupJID: groupJID, GroupSubject: gm.GetGroupSubject()})
+					}
+				}
+				if (ci.GetNonJIDMentions() & 1) != 0 {
+					out.mentionsEveryone = true
 				}
 			}
 		}
 		return true
 	})
+	for _, groupJID := range fallbackGroupJIDs {
+		if !seenGroupMentions[groupJID] {
+			seenGroupMentions[groupJID] = true
+			out.groupMentions = append(out.groupMentions, GroupMention{GroupJID: groupJID})
+		}
+	}
 	return out
+}
+
+func extractMentionedJIDs(message *waE2E.Message) []string {
+	return extractMentionMetadata(message, nil).mentionedJIDs
 }
 
 // --- Pairing, Auth & Connection Lifecycle ---

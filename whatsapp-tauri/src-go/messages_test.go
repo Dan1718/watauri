@@ -158,6 +158,69 @@ func TestIncomingMessageChange(t *testing.T) {
 	}
 }
 
+func TestIncomingEditAndRevokeUpdateGroupAndEveryoneMentions(t *testing.T) {
+	newTestStore(t)
+	chat, sender := types.NewJID("123", types.GroupServer), types.NewJID("456", types.DefaultUserServer)
+	insertMsg(t, Message{ID: "m1", ChatJID: chat.String(), SenderID: sender.String(), Text: "old", Timestamp: "2026-01-01T00:00:01Z", Status: "received"}, false)
+	editWire := (&whatsmeow.Client{}).BuildEdit(chat, "m1", &waE2E.Message{GroupMentionedMessage: &waE2E.FutureProofMessage{Message: &waE2E.Message{
+		ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+			Text: proto.String("@120363430025782169@g.us @all"),
+			ContextInfo: &waE2E.ContextInfo{
+				GroupMentions:  []*waE2E.GroupMention{{GroupJID: proto.String("120363430025782169@g.us"), GroupSubject: proto.String("Team")}},
+				NonJIDMentions: proto.Uint32(1),
+			},
+		},
+	}}})
+	evt := &events.Message{RawMessage: editWire, Message: editWire.GetEditedMessage().GetMessage()}
+	evt.Info.Chat, evt.Info.Sender = chat, sender
+	manager := WAManager{store: store}
+	manager.storeMessageEventContext(t.Context(), evt, "live")
+	rows, _, _ := getMsgs(t, chat.String(), 10, nil, nil)
+	failf(t, len(rows) != 1 || len(rows[0].GroupMentions) != 1 || rows[0].GroupMentions[0].GroupSubject != "Team" || !rows[0].MentionsEveryone, "edited=%+v", rows)
+
+	evt.RawMessage, evt.Info.Edit = nil, types.EditAttributeAdminRevoke
+	evt.Message = &waE2E.Message{ProtocolMessage: &waE2E.ProtocolMessage{Key: &waCommon.MessageKey{ID: proto.String("m1")}, Type: waE2E.ProtocolMessage_REVOKE.Enum()}}
+	manager.storeMessageEventContext(t.Context(), evt, "live")
+	rows, _, _ = getMsgs(t, chat.String(), 10, nil, nil)
+	failf(t, len(rows) != 1 || len(rows[0].GroupMentions) != 0 || rows[0].MentionsEveryone, "revoked=%+v", rows)
+}
+
+func TestHistoryReplayBackfillsMissingMentionMetadataWithoutOverwritingChanges(t *testing.T) {
+	newTestStore(t)
+	chat := "123@g.us"
+	insertMsg(t, Message{ID: "unchanged", ChatJID: chat, SenderID: "sender", Text: "@999@g.us @all", Timestamp: "2026-01-01T00:00:01Z", Status: "received"}, false)
+	insertMsg(t, Message{ID: "edited", ChatJID: chat, SenderID: "sender", Text: "edited", Timestamp: "2026-01-01T00:00:02Z", Status: "received"}, false)
+	must(t, store.changeMessage(chat, messageChange{ID: "edited", Kind: "edit", At: 100, Text: "edited text"}))
+	insertMsg(t, Message{ID: "revoked", ChatJID: chat, SenderID: "sender", Text: "old", Timestamp: "2026-01-01T00:00:03Z", Status: "received"}, false)
+	must(t, store.changeMessage(chat, messageChange{ID: "revoked", Kind: "revoke", At: 100}))
+
+	revBefore := queryVal[int64](t, store.db, `SELECT revision FROM messages WHERE id='unchanged'`)
+	insertHist(t, []Message{
+		{
+			ID: "unchanged", ChatJID: chat, SenderID: "sender", Text: "@999@g.us @all", Timestamp: "2026-01-01T00:00:01Z", Status: "received",
+			MentionedJIDs: []string{"111@lid"}, GroupMentions: []GroupMention{{GroupJID: "999@g.us", GroupSubject: "Recovered"}}, MentionsEveryone: true,
+		},
+		{
+			ID: "edited", ChatJID: chat, SenderID: "sender", Text: "original", Timestamp: "2026-01-01T00:00:02Z", Status: "received",
+			GroupMentions: []GroupMention{{GroupJID: "999@g.us", GroupSubject: "Ignored"}}, MentionsEveryone: true,
+		},
+		{
+			ID: "revoked", ChatJID: chat, SenderID: "sender", Text: "original", Timestamp: "2026-01-01T00:00:03Z", Status: "received",
+			GroupMentions: []GroupMention{{GroupJID: "999@g.us", GroupSubject: "Ignored"}}, MentionsEveryone: true,
+		},
+	}, nil)
+
+	rows, _, _ := getMsgs(t, chat, 10, nil, nil)
+	byID := map[string]Message{}
+	for _, r := range rows {
+		byID[r.ID] = r
+	}
+	u := byID["unchanged"]
+	failf(t, !slices.Equal(u.MentionedJIDs, []string{"111@lid"}) || len(u.GroupMentions) != 1 || u.GroupMentions[0].GroupSubject != "Recovered" || !u.MentionsEveryone || u.Revision <= revBefore, "unchanged=%+v revBefore=%d", u, revBefore)
+	failf(t, len(byID["edited"].GroupMentions) != 0 || byID["edited"].MentionsEveryone, "edited overwritten=%+v", byID["edited"])
+	failf(t, len(byID["revoked"].GroupMentions) != 0 || byID["revoked"].MentionsEveryone, "revoked overwritten=%+v", byID["revoked"])
+}
+
 func TestChangePermissionsAndPatch(t *testing.T) {
 	newTestStore(t)
 	chat, at := types.NewJID("123", types.DefaultUserServer), time.Now().Add(-72*time.Hour)

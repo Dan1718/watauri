@@ -60,7 +60,7 @@ Sends text or a staged attachment (`mediaId` from `POST /api/media/upload`) with
 ### Message Actions
 - `POST /api/chats/:id/change`: `{"kind":"edit"|"delete"|"revoke","id":"...","text":"...","mentions":[]}`. Enforces ownership, 15m edit / 48h revoke windows, and app-state delete-for-me; `pending_changes` reconciles out-of-order events.
 - `POST /api/chats/:id/reactions`: `{"id":"...","emoji":"👍"}` (empty string removes). Stored in `reactions` keyed by `(chat_jid, target, reactor)` with timestamp ordering.
-- `GET` / `POST /api/chats/:id/pins`: returns up to 3 active pins (preserving `mentionedJids`, `groupMentions`, and `mentionsEveryone`); `POST {"id":"...","seconds":0|86400|604800|2592000}` checks group permissions, enforces 3-pin limit (`409`), and syncs natively.
+- `GET` / `POST /api/chats/:id/pins`: returns up to 3 active pins (preserving `mentionedJids`, `groupMentions`, and `mentionsEveryone`); `POST {"id":"...","seconds":0|86400|604800|2592000}` validates direct/group chat and sender JIDs, checks group permissions, enforces 3-pin limit (`409` on adding a 4th), and syncs natively.
 - `POST /api/chats/:id/forward`: `{"messageIds":[...],"recipients":[...]}` (1–20 unique recipients). Reuses stored media refs (excluding view-once/ephemeral), omits quotes/mentions, returns per-recipient `[{recipient, failed}]`.
 
 ## Chat State & Read Receipts

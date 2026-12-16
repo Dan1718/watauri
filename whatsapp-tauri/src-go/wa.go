@@ -631,8 +631,8 @@ func (wa *WAManager) applySpecialEvent(ctx context.Context, chat string, evt *ev
 	}
 	if evt.Message.GetPinInChatMessage() != nil {
 		c, err := chat, error(nil)
-		if publishPin {
-			c, err = wa.store.CanonicalDirectChatJID(evt.Info.Chat.String())
+		if publishPin && evt.Info.Chat.Server != types.GroupServer {
+			c, err = wa.store.CanonicalDirectChatJID(chat)
 		}
 		if err == nil {
 			err = wa.store.applyPin(c, evt.Message, evt.Info.Timestamp)

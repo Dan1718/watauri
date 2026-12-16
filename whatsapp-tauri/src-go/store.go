@@ -712,6 +712,7 @@ func upsertJIDMappingTx(tx *sql.Tx, lidJID, phoneJID string, start time.Time) er
 	r.exec(`DELETE FROM jid_mappings WHERE lid_jid <> ? AND phone_jid = ?`, lidJID, phoneJID)
 	if r.affected(`INSERT INTO jid_mappings (lid_jid, phone_jid, updated_at) VALUES (?, ?, ?) ON CONFLICT(lid_jid) DO UPDATE SET phone_jid = excluded.phone_jid, updated_at = excluded.updated_at WHERE jid_mappings.phone_jid IS NOT excluded.phone_jid`, lidJID, phoneJID, start.Format(time.RFC3339)) > 0 && lidJID != "" && phoneJID != "" && lidJID != phoneJID {
 		const pending = ` WHERE chat_jid=? AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.chat_jid=reactions.chat_jid AND m.id=reactions.target)`
+		const pendingPins = ` WHERE chat_jid=? AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.chat_jid=message_pins.chat_jid AND m.id=message_pins.message_id)`
 		r.exec(`INSERT INTO chats(jid,is_archived,archive_changed_at) SELECT ?,is_archived,archive_changed_at FROM chats WHERE jid=? AND archive_changed_at>0`+archiveConflict, phoneJID, lidJID)
 		r.exec(`INSERT INTO chats(jid,is_pinned,pin_changed_at) SELECT ?,is_pinned,pin_changed_at FROM chats WHERE jid=? AND pin_changed_at>0 ON CONFLICT(jid) DO UPDATE SET is_pinned=excluded.is_pinned,pin_changed_at=excluded.pin_changed_at WHERE excluded.pin_changed_at>chats.pin_changed_at`, phoneJID, lidJID)
 		r.exec("UPDATE chats SET is_pinned=0 WHERE jid=? AND is_pinned=1", lidJID)
@@ -721,6 +722,8 @@ func upsertJIDMappingTx(tx *sql.Tx, lidJID, phoneJID string, start time.Time) er
 		r.exec(`DELETE FROM reactions WHERE reactor=?`, lidJID)
 		r.exec(`INSERT INTO reactions SELECT ?,target,reactor,emoji,timestamp_ms FROM reactions`+pending+reactionConflict, phoneJID, lidJID)
 		r.exec(`DELETE FROM reactions`+pending, lidJID)
+		r.exec(`INSERT INTO message_pins(chat_jid,message_id,changed,expires) SELECT ?,message_id,changed,expires FROM message_pins`+pendingPins+messagePinConflict, phoneJID, lidJID)
+		r.exec(`DELETE FROM message_pins`+pendingPins, lidJID)
 		if r.err == nil {
 			r.do(applyPendingChanges(tx, phoneJID))
 		}

@@ -1,7 +1,8 @@
 /* eslint-disable @next/next/no-img-element */
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type MutableRefObject, type ReactNode } from "react";
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { fetchAttachment, type AttachmentMetadata as Metadata } from "../../backend";
+import { hasOpenModalOrMenu, isImeEvent, isOverlayTarget, isPlainKey, restoreFocus } from "../../utils";
 
 export type Item = { messageId: string; filename: string };
 export type Result = { id: string; error: string | null };
@@ -48,9 +49,20 @@ export async function saveZip(chatId: string, files: Item[], progress: (result: 
   return results;
 }
 
-export function MediaSelection({ chatId, children, header }: { chatId: string; children: ReactNode; header: (start?: () => void) => ReactNode }) {
+export function MediaSelection({ chatId, children, header, escapeRef }: { chatId: string; children: ReactNode; header: (start?: () => void) => ReactNode; escapeRef?: MutableRefObject<(() => boolean) | null> }) {
   const [items, setItems] = useState<Item[] | null>(null), [batch, setBatch] = useState<Batch | null>(null);
   useEffect(() => setItems(null), [chatId]);
+  const dismissSelection = useCallback(() => {
+    if (!items || batch?.running || hasOpenModalOrMenu()) return false;
+    setItems(null);
+    restoreFocus(document.querySelector<HTMLElement>("[data-composer]"));
+    return true;
+  }, [batch?.running, items]);
+  useEffect(() => {
+    if (!escapeRef) return;
+    escapeRef.current = dismissSelection;
+    return () => { if (escapeRef.current === dismissSelection) escapeRef.current = null; };
+  }, [dismissSelection, escapeRef]);
 
   async function save(id: string, files: Item[]) {
     setBatch({ chatId: id, items: files, results: [], running: true });
@@ -70,20 +82,22 @@ export function MediaSelection({ chatId, children, header }: { chatId: string; c
 
   return (
     <Selection.Provider value={selection}>
-      {header(items || batch?.running ? undefined : () => setItems([]))}
-      {(items || batch) && (
-        <div className="flex flex-wrap items-center justify-end gap-3 bg-raised px-4 py-1 text-sm text-white">
-          {batch && (
-            <div className="mr-auto max-h-32 overflow-auto" role="status">
-              {batch.error ?? (batch.running ? `Downloading ${batch.results.length} of ${batch.items.length}…` : `${batch.results.length - failed.length} ${isTauri() ? "saved" : "in ZIP"} · ${failed.length} failed`)}
-              {failed.map((f) => <p className="text-red-300" key={f.messageId}>{f.filename} — {batch.results.find((r) => r.id === f.messageId)?.error}</p>)}
-              {!batch.running && <>{!!failed.length && <button type="button" className="ml-3 text-emerald-300" onClick={() => void save(batch.chatId, failed)}>Retry failed</button>}<button type="button" className="ml-3" onClick={() => setBatch(null)}>Dismiss</button></>}
-            </div>
-          )}
-          {!batch?.running && items && <><span>{items.length} selected</span><button type="button" className="text-emerald-300 disabled:opacity-40" disabled={!items.length} onClick={() => void save(chatId, items)}>{isTauri() ? "Download" : "Download ZIP"}</button><button type="button" onClick={() => setItems(null)}>Cancel</button></>}
-        </div>
-      )}
-      {children}
+      <div className="contents" onKeyDown={(e) => { if (e.key === "Escape" && !e.defaultPrevented && !isImeEvent(e.nativeEvent) && isPlainKey(e.nativeEvent) && !isOverlayTarget(e.target) && dismissSelection()) { e.preventDefault(); e.stopPropagation(); } }}>
+        {header(items || batch?.running ? undefined : () => setItems([]))}
+        {(items || batch) && (
+          <div className="flex flex-wrap items-center justify-end gap-3 bg-raised px-4 py-1 text-sm text-white">
+            {batch && (
+              <div className="mr-auto max-h-32 overflow-auto" role="status">
+                {batch.error ?? (batch.running ? `Downloading ${batch.results.length} of ${batch.items.length}…` : `${batch.results.length - failed.length} ${isTauri() ? "saved" : "in ZIP"} · ${failed.length} failed`)}
+                {failed.map((f) => <p className="text-red-300" key={f.messageId}>{f.filename} — {batch.results.find((r) => r.id === f.messageId)?.error}</p>)}
+                {!batch.running && <>{!!failed.length && <button type="button" className="ml-3 text-emerald-300" onClick={() => void save(batch.chatId, failed)}>Retry failed</button>}<button type="button" className="ml-3" onClick={() => setBatch(null)}>Dismiss</button></>}
+              </div>
+            )}
+            {!batch?.running && items && <><span>{items.length} selected</span><button type="button" className="text-emerald-300 disabled:opacity-40" disabled={!items.length} onClick={() => void save(chatId, items)}>{isTauri() ? "Download" : "Download ZIP"}</button><button type="button" aria-keyshortcuts="Escape" onClick={() => setItems(null)}>Cancel</button></>}
+          </div>
+        )}
+        {children}
+      </div>
     </Selection.Provider>
   );
 }
@@ -125,7 +139,7 @@ export function MediaPreview({ chatId, messageId, filename, kind }: Item & { cha
         )}
       {failed && <p role="alert" className="text-xs text-white/70">Preview unavailable. You can still download the file.</p>}
       <dialog ref={dialog} aria-modal="true" aria-label={filename} onClose={() => setUrl(undefined)} className="m-auto rounded-lg bg-[#161717] p-3 text-white backdrop:bg-black/80">
-        <button type="button" className="mb-2 block" onClick={() => dialog.current?.close()}>Close</button>
+        <button type="button" aria-keyshortcuts="Escape" className="mb-2 block" onClick={() => dialog.current?.close()}>Close</button>
         {url && kind === "image" && <img className="max-h-[80vh] max-w-[90vw]" src={url} alt={filename} onError={unavailable} />}
         {url && kind === "video" && <video className="max-h-[80vh] max-w-[90vw]" controls autoPlay src={url} onError={unavailable} />}
       </dialog>

@@ -7,14 +7,16 @@ import { Window } from "happy-dom";
 import { act, useState, type ContextType } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { NotificationChatRouter } from "./components/authenticated-shell";
+import { ChatSearch } from "./components/message-search";
+import NewChatWindow from "./components/new-chat";
 import ChatInfoPanel from "./components/tab-active-panel/chat-info-panel";
 import ComposerInput, { toggleStyle } from "./components/tab-active-panel/composer-input";
-import { isJumpToLatestShortcut, MessageList } from "./components/tab-active-panel/current-chat";
+import CurrentChat, { isJumpToLatestShortcut, MessageList } from "./components/tab-active-panel/current-chat";
 import { MediaSelection } from "./components/tab-active-panel/media";
 import { ActionContext, ForwardDialog, MessageActions, MessageChangeDialog, MessageRow } from "./components/tab-active-panel/message-actions";
 import Chats, { SyncIndicator } from "./components/tab-panel/chats";
-import { CurrentChatContext, type CurrentChat } from "./context/current-chat-provider";
-import { ChatsContext, ContactsContext, ProfileContext, RealtimeProvider, TabContext, type Chat, type Message } from "./context/providers";
+import { CurrentChatContext, type CurrentChat as CurrentChatValue } from "./context/current-chat-provider";
+import { ChatsContext, ContactsContext, Filters, ProfileContext, RealtimeContext, RealtimeProvider, TabContext, type Chat, type Contact, type Message } from "./context/providers";
 
 async function withDom(extra: Record<string, unknown>, run: (root: Root, host: HTMLElement, dom: Window) => Promise<void>) {
   const dom = new Window({ url: "http://localhost" });
@@ -33,7 +35,16 @@ async function withDom(extra: Record<string, unknown>, run: (root: Root, host: H
   }
 }
 
-const makeCurrentChat = (overrides: Partial<CurrentChat> = {}): CurrentChat => ({
+const setInputValue = async (dom: Window, input: HTMLInputElement, value: string) => {
+  await act(async () => {
+    input.dispatchEvent(new dom.FocusEvent("focusin", { bubbles: true }) as unknown as FocusEvent);
+    Object.getOwnPropertyDescriptor(dom.HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new dom.Event("input", { bubbles: true }) as unknown as Event);
+    input.dispatchEvent(new dom.KeyboardEvent("keyup", { bubbles: true, key: "a" }) as unknown as KeyboardEvent);
+  });
+};
+
+const makeCurrentChat = (overrides: Partial<CurrentChatValue> = {}): CurrentChatValue => ({
   chatId: "chat-1", contact: null, group: null, page: 0, unreadCount: 0, isLoading: false, error: null, hasMoreMessages: false, hasNewerMessages: true, unreadAnchorMessageId: null, canUseWhatsApp: true,
   messages: [{ id: "m1", contactId: "alice", message: "Hello", timestamp: "2026-01-01T00:00:00Z", isSentFromUser: false, sent: true, delivered: true, read: false }],
   loadCurrentChat: () => {}, sendMessage: () => true, loadTarget: async () => {}, loadOlderMessages: async () => {}, loadLatestMessages: async () => {}, loadNewerMessages: async () => {}, markVisibleMessagesRead: () => {}, markEntireChatRead: () => {},
@@ -49,7 +60,7 @@ test("opens a notification chat queued before the frontend started and handles l
       if (cmd === "take_notification_chat") { const chat = pending; pending = null; return chat; }
       throw new Error(`Unexpected Tauri command ${cmd}`);
     }, { shouldMockEvents: true });
-    const loadCurrentChat = mock<CurrentChat["loadCurrentChat"]>(() => {}), selectTab = mock(() => {});
+    const loadCurrentChat = mock<CurrentChatValue["loadCurrentChat"]>(() => {}), selectTab = mock(() => {});
     await act(async () => root.render(
       <TabContext.Provider value={{ selectedTab: "settings", selectTab, topTabs: [] }}>
         <CurrentChatContext.Provider value={makeCurrentChat({ chatId: "project@g.us", messages: [], loadCurrentChat, sendMessage: () => false })}><NotificationChatRouter /></CurrentChatContext.Provider>
@@ -149,15 +160,25 @@ test("mixed selection offers personal deletion and retries only unfinished messa
   });
 });
 
-test("isJumpToLatestShortcut accepts Ctrl+ArrowDown and rejects modifiers, repeats, and open dialogs", async () => {
+test("isJumpToLatestShortcut accepts Ctrl+ArrowDown and rejects modifiers, repeats, inputs, side panels, and open dialogs", async () => {
   await withDom({}, async (_root, host, dom) => {
-    const key = (init: Record<string, boolean | undefined>) => new dom.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true, ...init });
-    const fire = (el: Element, init: Record<string, boolean | undefined>) => { const ev = key(init); el.dispatchEvent(ev as unknown as Event); return isJumpToLatestShortcut(ev as unknown as KeyboardEvent); };
+    const key = (init: Record<string, boolean | number | string | undefined>) => new dom.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true, ...init });
+    const fire = (el: Element, init: Record<string, boolean | number | string | undefined>) => { const ev = key(init); el.dispatchEvent(ev as unknown as Event); return isJumpToLatestShortcut(ev as unknown as KeyboardEvent); };
     expect(fire(host, { ctrlKey: true })).toBe(true);
-    for (const init of [{}, { ctrlKey: true, shiftKey: true }, { ctrlKey: true, altKey: true }, { ctrlKey: true, metaKey: true }, { ctrlKey: true, repeat: true }, { ctrlKey: true, isComposing: true }]) {
+    for (const init of [{}, { ctrlKey: true, shiftKey: true }, { ctrlKey: true, altKey: true }, { ctrlKey: true, metaKey: true }, { ctrlKey: true, repeat: true }, { ctrlKey: true, isComposing: true }, { ctrlKey: true, keyCode: 229 }, { ctrlKey: true, key: "Process" }]) {
       expect(isJumpToLatestShortcut(key(init) as unknown as KeyboardEvent)).toBe(false);
     }
     const cancelled = key({ ctrlKey: true }); cancelled.preventDefault(); expect(isJumpToLatestShortcut(cancelled as unknown as KeyboardEvent)).toBe(false);
+    const notes = document.createElement("textarea"); host.appendChild(notes);
+    expect(fire(notes, { ctrlKey: true })).toBe(false);
+    const composer = document.createElement("div"); composer.setAttribute("data-composer", ""); composer.contentEditable = "true"; host.appendChild(composer);
+    expect(fire(composer, { ctrlKey: true })).toBe(true);
+    const searchAside = document.createElement("aside"); searchAside.setAttribute("aria-label", "Search in chat"); document.body.appendChild(searchAside);
+    expect(fire(composer, { ctrlKey: true })).toBe(false);
+    searchAside.remove();
+    const menu = document.createElement("div"); menu.setAttribute("role", "menu"); document.body.appendChild(menu);
+    expect(fire(composer, { ctrlKey: true })).toBe(false);
+    menu.remove();
     const dialog = document.createElement("div"), inside = document.createElement("input");
     dialog.setAttribute("role", "dialog"); dialog.appendChild(inside); document.body.appendChild(dialog);
     expect(fire(inside, { ctrlKey: true })).toBe(false);
@@ -166,13 +187,13 @@ test("isJumpToLatestShortcut accepts Ctrl+ArrowDown and rejects modifiers, repea
   });
 });
 
-test("Ctrl+ArrowDown loads latest messages while preserving composer draft even with autocomplete open", async () => {
+test("Ctrl+ArrowDown loads latest messages while preserving composer draft even with autocomplete open, and stays inactive on hidden tabs", async () => {
   await withDom({}, async (root, host, dom) => {
     const loadLatestMessages = mock(async () => {});
-    function Harness() {
+    function Harness({ tab }: { tab: string }) {
       const [draft, setDraft] = useState("");
       return (
-        <TabContext.Provider value={{ selectedTab: "chats", selectTab: () => {}, topTabs: ["chats", "status"] }}>
+        <TabContext.Provider value={{ selectedTab: tab, selectTab: () => {}, topTabs: ["chats", "status"] }}>
           <ContactsContext.Provider value={{ contacts: [], dictionary: [], search: "", error: null, isLoading: false, getContact: () => undefined, filterContacts: () => {} }}>
             <CurrentChatContext.Provider value={makeCurrentChat({ loadLatestMessages })}>
               <MessageList /><ComposerInput value={draft} members={{ "123@lid": { id: "123@lid", displayName: "Maya", contactAvatar: "", statusMessage: "" } }} onChange={(text) => setDraft(text)} />
@@ -181,13 +202,267 @@ test("Ctrl+ArrowDown loads latest messages while preserving composer draft even 
         </TabContext.Provider>
       );
     }
-    await act(async () => root.render(<Harness />));
+    await act(async () => root.render(<Harness tab="chats" />));
     const field = host.querySelector<HTMLElement>("[data-composer]")!, view = EditorView.findFromDOM(field)!;
     await act(async () => { view.focus(); view.dispatch({ changes: { from: 0, insert: "@ma" }, selection: { anchor: 3 } }); });
     expect(host.querySelector('[role="option"]')?.textContent).toContain("Maya");
     const shortcut = new dom.KeyboardEvent("keydown", { key: "ArrowDown", ctrlKey: true, bubbles: true, cancelable: true });
     await act(async () => { field.dispatchEvent(shortcut as unknown as Event); });
     expect(shortcut.defaultPrevented).toBe(true); expect(loadLatestMessages).toHaveBeenCalledTimes(1); expect(view.state.doc.toString()).toBe("@ma");
+
+    await act(async () => root.render(<Harness tab="settings" />));
+    const hiddenShortcut = new dom.KeyboardEvent("keydown", { key: "ArrowDown", ctrlKey: true, bubbles: true, cancelable: true });
+    await act(async () => { field.dispatchEvent(hiddenShortcut as unknown as Event); });
+    expect(hiddenShortcut.defaultPrevented).toBe(false); expect(loadLatestMessages).toHaveBeenCalledTimes(1);
+  });
+});
+
+test("Ctrl+1-9 switches visible chats, respects search and archived tabs, and ignores missing indices, overlays, IME, and hidden tabs", async () => {
+  const chatsData: Chat[] = [
+    { id: "alice@s.whatsapp.net", contactId: "alice@s.whatsapp.net", unreadCount: 1, read: false, group: false, favorite: false, archived: false, pinned: false, muted: false, canSend: true, messages: [] },
+    { id: "bob@s.whatsapp.net", contactId: "bob@s.whatsapp.net", unreadCount: 0, read: true, group: false, favorite: false, archived: false, pinned: false, muted: false, canSend: true, messages: [] },
+    { id: "arch@s.whatsapp.net", contactId: "arch@s.whatsapp.net", unreadCount: 2, read: false, group: false, favorite: false, archived: true, pinned: false, muted: false, canSend: true, messages: [] },
+  ];
+  const contactsMap: Record<string, Contact> = {
+    "alice@s.whatsapp.net": { id: "alice@s.whatsapp.net", displayName: "Alice", name: "Alice", contactAvatar: "", statusMessage: "" },
+    "bob@s.whatsapp.net": { id: "bob@s.whatsapp.net", displayName: "Bob", name: "Bob", contactAvatar: "", statusMessage: "" },
+    "arch@s.whatsapp.net": { id: "arch@s.whatsapp.net", displayName: "Archived Chat", name: "Archived Chat", contactAvatar: "", statusMessage: "" },
+  };
+  await withDom({}, async (root, host, dom) => {
+    const loadCurrentChat = mock<CurrentChatValue["loadCurrentChat"]>(() => {});
+    const setSearchState: { set?: (q: string) => void } = {};
+    function Harness({ tab }: { tab: string }) {
+      const [search, setSearch] = useState("");
+      setSearchState.set = setSearch;
+      return (
+        <RealtimeContext.Provider value={{ connected: true, historySync: null, subscribe: () => () => {} }}>
+          <ProfileContext.Provider value={{ profile: { id: "me", name: "Me", blueTickEnabled: true, readReceiptsEnabled: true, avatarUrl: "" }, isLoading: false, setReadReceiptsEnabled: () => {} }}>
+            <TabContext.Provider value={{ selectedTab: tab, selectTab: () => {}, topTabs: ["chats", "status"] }}>
+              <ContactsContext.Provider value={{ contacts: Object.values(contactsMap), dictionary: [], search: "", error: null, isLoading: false, getContact: (id) => contactsMap[id], filterContacts: () => {} }}>
+                <ChatsContext.Provider value={{ filter: Filters.ALL, updateFilter: () => {}, search, updateSearch: setSearch, setChatUnreadCount: () => {}, setChatPinned: async () => {}, setChatMuted: async () => {}, setChatArchived: async () => {}, setOpenGroup: () => {}, chats: { complete: chatsData, filtered: chatsData, isLoading: false, error: null } }}>
+                  <CurrentChatContext.Provider value={makeCurrentChat({ chatId: null, messages: [], loadCurrentChat })}>
+                    <Chats selectedTab={tab} onNewChat={() => {}} />
+                    <div id="active-chat-panel" tabIndex={-1} />
+                  </CurrentChatContext.Provider>
+                </ChatsContext.Provider>
+              </ContactsContext.Provider>
+            </TabContext.Provider>
+          </ProfileContext.Provider>
+        </RealtimeContext.Provider>
+      );
+    }
+    await act(async () => root.render(<Harness tab="chats" />));
+    const press = (key: string, extra: Record<string, unknown> = {}, target: EventTarget = host) => {
+      const ev = new dom.KeyboardEvent("keydown", { key, ctrlKey: true, bubbles: true, cancelable: true, ...extra });
+      target.dispatchEvent(ev as unknown as Event);
+      return ev;
+    };
+    await act(async () => { expect(press("2").defaultPrevented).toBe(true); });
+    expect(loadCurrentChat).toHaveBeenLastCalledWith({ chatId: "bob@s.whatsapp.net", page: 0, unreadCount: 0 });
+    await act(async () => { expect(press("9").defaultPrevented).toBe(false); });
+    await act(async () => { expect(press("1", { keyCode: 229 }).defaultPrevented).toBe(false); });
+    expect(loadCurrentChat).toHaveBeenCalledTimes(1);
+
+    await act(async () => setSearchState.set!("bo"));
+    await act(async () => { expect(press("1").defaultPrevented).toBe(true); });
+    expect(loadCurrentChat).toHaveBeenLastCalledWith({ chatId: "bob@s.whatsapp.net", page: 0, unreadCount: 0 });
+
+    const modal = document.createElement("dialog"); modal.setAttribute("open", ""); document.body.appendChild(modal);
+    await act(async () => { expect(press("1").defaultPrevented).toBe(false); });
+    modal.remove();
+
+    await act(async () => root.render(<Harness tab="archived" />));
+    await act(async () => setSearchState.set!(""));
+    await act(async () => { expect(press("1").defaultPrevented).toBe(true); });
+    expect(loadCurrentChat).toHaveBeenLastCalledWith({ chatId: "arch@s.whatsapp.net", page: 0, unreadCount: 2 });
+
+    await act(async () => root.render(<Harness tab="settings" />));
+    await act(async () => { expect(press("1").defaultPrevented).toBe(false); });
+    expect(loadCurrentChat).toHaveBeenCalledTimes(3);
+  });
+});
+
+test("search navigation supports ArrowUp/ArrowDown/Enter in sidebar chats and messages, ChatSearch, and NewChatWindow", async () => {
+  const chatsData: Chat[] = [
+    { id: "alice@s.whatsapp.net", contactId: "alice@s.whatsapp.net", unreadCount: 1, read: false, group: false, favorite: false, archived: false, pinned: false, muted: false, canSend: true, messages: [] },
+    { id: "alicia@s.whatsapp.net", contactId: "alicia@s.whatsapp.net", unreadCount: 0, read: true, group: false, favorite: false, archived: false, pinned: false, muted: false, canSend: true, messages: [] },
+  ];
+  const contactsList: Contact[] = [
+    { id: "alice@s.whatsapp.net", displayName: "Alice", name: "Alice", contactAvatar: "", statusMessage: "" },
+    { id: "alicia@s.whatsapp.net", displayName: "Alicia", name: "Alicia", contactAvatar: "", statusMessage: "" },
+  ];
+  const contactsMap = Object.fromEntries(contactsList.map((c) => [c.id, c]));
+  await withDom({
+    fetch: async (url: string) => {
+      if (String(url).includes("/api/messages/search")) return Response.json([{ chatJid: "alicia@s.whatsapp.net", id: "hit-1", senderId: "alicia@s.whatsapp.net", timestamp: "2026-01-01T00:00:00Z", text: "aloha" }]);
+      return Response.json([]);
+    },
+  }, async (root, host, dom) => {
+    const loadCurrentChat = mock<CurrentChatValue["loadCurrentChat"]>(() => {});
+    const closeChatSearch = mock(() => {});
+    const closeNewChat = mock(() => {});
+    function SidebarHarness() {
+      const [search, setSearch] = useState("ali");
+      return (
+        <RealtimeContext.Provider value={{ connected: true, historySync: null, subscribe: () => () => {} }}>
+          <ProfileContext.Provider value={{ profile: { id: "me", name: "Me", blueTickEnabled: true, readReceiptsEnabled: true, avatarUrl: "" }, isLoading: false, setReadReceiptsEnabled: () => {} }}>
+            <TabContext.Provider value={{ selectedTab: "chats", selectTab: () => {}, topTabs: ["chats"] }}>
+              <ContactsContext.Provider value={{ contacts: contactsList, dictionary: [["A", contactsList]], search: "", error: null, isLoading: false, getContact: (id) => contactsMap[id], filterContacts: () => {} }}>
+                <ChatsContext.Provider value={{ filter: Filters.ALL, updateFilter: () => {}, search, updateSearch: setSearch, setChatUnreadCount: () => {}, setChatPinned: async () => {}, setChatMuted: async () => {}, setChatArchived: async () => {}, setOpenGroup: () => {}, chats: { complete: chatsData, filtered: chatsData, isLoading: false, error: null } }}>
+                  <CurrentChatContext.Provider value={makeCurrentChat({ chatId: null, messages: [], loadCurrentChat })}>
+                    <Chats selectedTab="chats" onNewChat={() => {}} />
+                    <ChatSearch chatId="alice@s.whatsapp.net" close={closeChatSearch} />
+                    <NewChatWindow onClose={closeNewChat} />
+                  </CurrentChatContext.Provider>
+                </ChatsContext.Provider>
+              </ContactsContext.Provider>
+            </TabContext.Provider>
+          </ProfileContext.Provider>
+        </RealtimeContext.Provider>
+      );
+    }
+    await act(async () => root.render(<SidebarHarness />));
+    await act(async () => { await new Promise((r) => setTimeout(r, 300)); });
+
+    const fireKey = (el: HTMLElement, key: string) => act(async () => { el.dispatchEvent(new dom.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }) as unknown as KeyboardEvent); });
+    const sidebarInput = host.querySelector<HTMLInputElement>('input[placeholder="Search or start a new chat"]')!;
+    await fireKey(sidebarInput, "ArrowDown");
+    await fireKey(sidebarInput, "ArrowDown");
+    await fireKey(sidebarInput, "Enter");
+    expect(loadCurrentChat).toHaveBeenLastCalledWith({ chatId: "alicia@s.whatsapp.net", page: 0, unreadCount: 0, searchTarget: { id: "hit-1" } });
+
+    const chatSearchInput = host.querySelector<HTMLInputElement>('aside[aria-label="Search in chat"] input[aria-label="Search messages"]')!;
+    await setInputValue(dom, chatSearchInput, "aloha");
+    await act(async () => { await new Promise((r) => setTimeout(r, 300)); });
+    await fireKey(chatSearchInput, "Enter");
+    expect(closeChatSearch).toHaveBeenCalledTimes(1);
+
+    const newChatInput = host.querySelector<HTMLInputElement>('section[aria-label="New chat"] input')!;
+    await fireKey(newChatInput, "ArrowDown");
+    await fireKey(newChatInput, "ArrowDown");
+    await fireKey(newChatInput, "Enter");
+    expect(loadCurrentChat).toHaveBeenLastCalledWith({ chatId: "alicia@s.whatsapp.net", unreadCount: 0, page: 0, contact: contactsList[1], group: null });
+    expect(closeNewChat).toHaveBeenCalledWith(false);
+  });
+});
+
+test("Escape follows layered precedence without capture-phase stealing, respects IME and pane focus, and restores focus", async () => {
+  await withDom({ fetch: async () => Response.json([]) }, async (root, host, dom) => {
+    const loadCurrentChat = mock<CurrentChatValue["loadCurrentChat"]>(() => {});
+    const chatsData: Chat[] = [
+      { id: "chat-1", contactId: ["alice@s.whatsapp.net", "bob@s.whatsapp.net", "c@s.whatsapp.net", "d@s.whatsapp.net", "e@s.whatsapp.net", "f@s.whatsapp.net"].slice(0, 1), groupName: "Group", unreadCount: 0, read: true, group: false, favorite: false, archived: false, pinned: false, muted: false, canSend: true, messages: [{ id: "m1", contactId: "alice@s.whatsapp.net", message: "hello", timestamp: 1000, isSentFromUser: false, sent: true, delivered: true, read: true }] },
+    ];
+    let infoClosed = 0;
+    function LayerHarness() {
+      const [search, setSearch] = useState("keep-me");
+      const [filter, setFilter] = useState<string>(Filters.UNREAD);
+      const [chatId, setChatId] = useState<string | null>("chat-1");
+      const [infoOpen, setInfoOpen] = useState(true);
+      const [searchOpen, setSearchOpen] = useState(true);
+      return (
+        <RealtimeContext.Provider value={{ connected: true, historySync: null, subscribe: () => () => {} }}>
+          <ProfileContext.Provider value={{ profile: { id: "me", name: "Me", blueTickEnabled: true, readReceiptsEnabled: true, avatarUrl: "" }, isLoading: false, setReadReceiptsEnabled: () => {} }}>
+            <TabContext.Provider value={{ selectedTab: "chats", selectTab: () => {}, topTabs: ["chats"] }}>
+              <ContactsContext.Provider value={{ contacts: [], dictionary: [], search: "", error: null, isLoading: false, getContact: () => undefined, filterContacts: () => {} }}>
+                <ChatsContext.Provider value={{ filter, updateFilter: setFilter, search, updateSearch: setSearch, setChatUnreadCount: () => {}, setChatPinned: async () => {}, setChatMuted: async () => {}, setChatArchived: async () => {}, setOpenGroup: () => {}, chats: { complete: chatsData, filtered: chatsData, isLoading: false, error: null } }}>
+                  <CurrentChatContext.Provider value={makeCurrentChat({ chatId, messages: chatsData[0].messages, loadCurrentChat: (next) => { loadCurrentChat(next); if (next.chatId !== undefined) setChatId(next.chatId); } })}>
+                    <div id="active-chat-panel" tabIndex={-1}>
+                      <CurrentChat />
+                      {searchOpen && <ChatSearch chatId="chat-1" close={() => setSearchOpen(false)} />}
+                      {infoOpen && <ChatInfoPanel chatId="chat-1" contact={{ id: "alice@s.whatsapp.net", displayName: "Alice", contactAvatar: "", statusMessage: "" }} group={null} messages={[]} userId="me" onClose={() => { infoClosed += 1; setInfoOpen(false); }} />}
+                    </div>
+                    <Chats selectedTab="chats" onNewChat={() => {}} />
+                  </CurrentChatContext.Provider>
+                </ChatsContext.Provider>
+              </ContactsContext.Provider>
+            </TabContext.Provider>
+          </ProfileContext.Provider>
+        </RealtimeContext.Provider>
+      );
+    }
+    await act(async () => root.render(<LayerHarness />));
+    const pressEsc = (target: EventTarget, extra: Record<string, unknown> = {}) => act(async () => {
+      target.dispatchEvent(new dom.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true, ...extra }) as unknown as KeyboardEvent);
+    });
+    const sidebarInput = host.querySelector<HTMLInputElement>('input[placeholder="Search or start a new chat"]')!;
+    const composer = host.querySelector<HTMLElement>("[data-composer]")!;
+    const view = EditorView.findFromDOM(composer)!;
+
+    // IME Escape inside composer does not close chat or clear sidebar search
+    await pressEsc(composer, { isComposing: true });
+    await pressEsc(composer, { keyCode: 229 });
+    expect(host.querySelector("#active-chat-panel")).not.toBeNull();
+    expect(sidebarInput.value).toBe("keep-me");
+
+    // In-chat Search clears query first, then closes on next press without clearing sidebar query
+    const inChatInput = host.querySelector<HTMLInputElement>('aside[aria-label="Search in chat"] input[aria-label="Search messages"]')!;
+    await setInputValue(dom, inChatInput, "msg");
+    await pressEsc(inChatInput);
+    expect(inChatInput.value).toBe("");
+    expect(host.querySelector('aside[aria-label="Search in chat"]')).not.toBeNull();
+    await pressEsc(inChatInput);
+    expect(host.querySelector('aside[aria-label="Search in chat"]')).toBeNull();
+    expect(sidebarInput.value).toBe("keep-me");
+
+    // ChatInfoPanel closes overflow menu before closing ChatInfoPanel
+    const moreBtn = host.querySelector<HTMLButtonElement>('aside[aria-label="Contact info"] button[aria-label="More chat actions"]')!;
+    await act(async () => moreBtn.click());
+    expect(host.querySelector('aside[aria-label="Contact info"] [role="menu"]')).not.toBeNull();
+    await pressEsc(moreBtn);
+    expect(host.querySelector('aside[aria-label="Contact info"] [role="menu"]')).toBeNull();
+    expect(infoClosed).toBe(0);
+    await pressEsc(moreBtn);
+    expect(infoClosed).toBe(1);
+
+    // Escape in composer closes chat without clearing sidebar search, and sidebar Escape clears search while preserving filter chip
+    await pressEsc(composer);
+    expect(loadCurrentChat).toHaveBeenLastCalledWith({ chatId: null });
+    expect(sidebarInput.value).toBe("keep-me");
+    await pressEsc(sidebarInput);
+    expect(sidebarInput.value).toBe("");
+    expect(view.state.doc.toString()).toBe("");
+    expect(host.querySelector('button[class*="bg-[#103529]"]')?.textContent).toBe("unread");
+  });
+});
+
+test("Escape cancels MediaSelection without closing chat and clears NewChatWindow query before closing", async () => {
+  await withDom({}, async (root, host, dom) => {
+    const loadCurrentChat = mock<CurrentChatValue["loadCurrentChat"]>(() => {});
+    const closeNewChat = mock(() => {});
+    function Harness() {
+      const [newSearch, setNewSearch] = useState("maya");
+      return (
+        <TabContext.Provider value={{ selectedTab: "chats", selectTab: () => {}, topTabs: ["chats"] }}>
+          <ContactsContext.Provider value={{ contacts: [], dictionary: [], search: newSearch, error: null, isLoading: false, getContact: () => undefined, filterContacts: setNewSearch }}>
+            <ChatsContext.Provider value={{ filter: Filters.ALL, updateFilter: () => {}, search: "", updateSearch: () => {}, setChatUnreadCount: () => {}, setChatPinned: async () => {}, setChatMuted: async () => {}, setChatArchived: async () => {}, setOpenGroup: () => {}, chats: { complete: [], filtered: [], isLoading: false, error: null } }}>
+              <CurrentChatContext.Provider value={makeCurrentChat({ loadCurrentChat })}>
+                <MediaSelection chatId="chat-1" header={(start) => <button type="button" onClick={start}>Select media</button>}>
+                  <button type="button" data-inner>Inner</button>
+                </MediaSelection>
+                <NewChatWindow onClose={closeNewChat} />
+              </CurrentChatContext.Provider>
+            </ChatsContext.Provider>
+          </ContactsContext.Provider>
+        </TabContext.Provider>
+      );
+    }
+    await act(async () => root.render(<Harness />));
+    const pressEsc = (target: EventTarget) => act(async () => {
+      target.dispatchEvent(new dom.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }) as unknown as KeyboardEvent);
+    });
+    await act(async () => Array.from(host.querySelectorAll("button")).find((b) => b.textContent === "Select media")!.click());
+    expect(host.textContent).toContain("0 selected");
+    await pressEsc(host.querySelector("[data-inner]")!);
+    expect(host.textContent).not.toContain("0 selected");
+    expect(loadCurrentChat).not.toHaveBeenCalled();
+
+    const newChatInput = host.querySelector<HTMLInputElement>('section[aria-label="New chat"] input')!;
+    expect(newChatInput.value).toBe("maya");
+    await pressEsc(newChatInput);
+    expect(newChatInput.value).toBe("");
+    expect(closeNewChat).not.toHaveBeenCalled();
+    await pressEsc(newChatInput);
+    expect(closeNewChat).toHaveBeenCalledWith(true);
   });
 });
 

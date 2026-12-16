@@ -1,10 +1,10 @@
-import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode, type Ref } from "react";
 import { ArrowBendUpLeftIcon, ArrowBendUpRightIcon, ArrowRightIcon, CaretDownIcon, CheckIcon, CheckSquareIcon, CopyIcon, DownloadSimpleIcon, PencilSimpleIcon, PlusIcon, PushPinIcon, PushPinSlashIcon, SmileyIcon, TrashIcon, XIcon } from "@phosphor-icons/react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { changeMessage, changePin, forwardMessages, getPins, sendReaction, type ForwardResult, type Pin, type Quote } from "../../backend";
 import { isUnreadInbound, useCurrentChat } from "../../context/current-chat-provider";
 import { ChatsContext, useChats, useContacts, useProfile, useRealtime, type Chat, type Contact, type Message } from "../../context/providers";
-import { contactMatches, formatTime, getDisplayNameFromJid, normalizeJid, openPopover, resolveGroupMention, resolveMentions, resolveMessageIdentity, toMs, useAsyncAction } from "../../utils";
+import { contactMatches, formatTime, getDisplayNameFromJid, hasOpenModalOrMenu, isImeEvent, isOverlayTarget, isPlainKey, normalizeJid, openPopover, resolveGroupMention, resolveMentions, resolveMessageIdentity, restoreFocus, toMs, useAsyncAction } from "../../utils";
 import { MessageStatusIcon, Profile } from "../ui";
 import ComposerInput, { EmojiPicker, serializeMentions, type Mention } from "./composer-input";
 import { MediaPreview, saveFile } from "./media";
@@ -71,7 +71,7 @@ export function ForwardDialog({ chat, ids, close, done }: { chat: string; ids: s
   return (
     <dialog ref={dialog} aria-label="Forward messages" aria-modal="true" onCancel={(e) => { e.preventDefault(); if (!busy) close(); }} className={`${DIALOG_CLS} w-[420px] bg-rail backdrop:bg-black/60`}>
       <div className="flex max-h-[80vh] flex-col">
-        <header className="flex items-center gap-3 p-4"><button type="button" aria-label="Close forwarding" disabled={busy} onClick={close}><XIcon size={20} /></button><h2 className="font-medium">Forward {ids.length} {ids.length === 1 ? "message" : "messages"}</h2></header>
+        <header className="flex items-center gap-3 p-4"><button type="button" aria-label="Close forwarding" aria-keyshortcuts="Escape" disabled={busy} onClick={close}><XIcon size={20} /></button><h2 className="font-medium">Forward {ids.length} {ids.length === 1 ? "message" : "messages"}</h2></header>
         {failures.length ? (
           <div className="overflow-auto px-4 pb-4" role="alert">
             <p className="mb-3">Some messages couldn’t be forwarded.</p>
@@ -122,10 +122,10 @@ export function MessageChangeDialog({ chat, targets, editing, close, completed }
   }
   const action = "rounded-full px-5 py-2.5 text-sm font-medium text-accent hover:bg-white/5 disabled:opacity-50";
   return (
-    <dialog ref={dialog} aria-labelledby="change-title" onCancel={(e) => { if (busy) e.preventDefault(); else close(); }} className={`${DIALOG_CLS} w-[460px] bg-raised p-6`}>
+    <dialog ref={dialog} aria-modal="true" aria-labelledby="change-title" onCancel={(e) => { if (busy) e.preventDefault(); else close(); }} className={`${DIALOG_CLS} w-[460px] bg-raised p-6`}>
       <div className="flex items-center justify-between">
         <h2 id="change-title" className="text-xl font-medium">{editing ? "Edit message" : remaining.length > 1 ? `Delete ${remaining.length} messages?` : "Delete message?"}</h2>
-        {editing && <button type="button" disabled={busy} aria-label="Cancel edit" onClick={close}><XIcon size={20} /></button>}
+        {editing && <button type="button" disabled={busy} aria-label="Cancel edit" aria-keyshortcuts="Escape" onClick={close}><XIcon size={20} /></button>}
       </div>
       {editing ? <>
         <div className="my-5 ml-auto max-h-40 w-fit max-w-[90%] overflow-auto whitespace-pre-wrap rounded-lg bg-outgoing px-3 py-2 text-sm [overflow-wrap:anywhere]">{message.message || message.mediaType}</div>
@@ -178,8 +178,8 @@ export function QuotePreview({ quote }: { quote: Quote }) {
   );
 }
 
-export function MessageActions({ chat, canSend, columnClassName, aside, containerRef, children }: {
-  chat: string; canSend: boolean; columnClassName?: string; aside?: ReactNode; containerRef?: Ref<HTMLDivElement>; children: ReactNode;
+export function MessageActions({ chat, canSend, columnClassName, aside, containerRef, escapeRef, children }: {
+  chat: string; canSend: boolean; columnClassName?: string; aside?: ReactNode; containerRef?: Ref<HTMLDivElement>; escapeRef?: MutableRefObject<(() => boolean) | null>; children: ReactNode;
 }) {
   const { subscribe } = useRealtime(), { group, messages, loadTarget, searchTarget } = useCurrentChat(), { getContact } = useContacts();
   const chatsContext = useContext(ChatsContext);
@@ -200,17 +200,20 @@ export function MessageActions({ chat, canSend, columnClassName, aside, containe
       return next.length === ids.length ? ids : next.length ? next : undefined;
     });
   }, [messages]);
+  const dismissAction = useCallback(() => {
+    if (forwarding || (!selection && !quote) || hasOpenModalOrMenu()) return false;
+    if (selection) { setSelection(undefined); restoreFocus(document.querySelector<HTMLElement>("[data-composer]")); return true; }
+    if (quote && !document.querySelector('[data-composer][aria-expanded="true"]')) { setQuote(undefined); document.querySelector<HTMLElement>("[data-composer]")?.focus(); return true; }
+    return false;
+  }, [forwarding, quote, selection]);
   useEffect(() => {
-    if (forwarding || (!selection && !quote)) return;
-    if (quote && !selection) document.querySelector<HTMLElement>("[data-composer]")?.focus();
-    const cancel = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented || document.querySelector('dialog[open], [role="menu"]:popover-open')) return;
-      if (selection) { e.preventDefault(); setSelection(undefined); }
-      else if (quote && !document.querySelector('[data-composer][aria-expanded="true"]')) { e.preventDefault(); setQuote(undefined); }
-    };
-    document.addEventListener("keydown", cancel, true);
-    return () => document.removeEventListener("keydown", cancel, true);
+    if (quote && !selection && !forwarding) document.querySelector<HTMLElement>("[data-composer]")?.focus();
   }, [selection, quote, forwarding]);
+  useEffect(() => {
+    if (!escapeRef) return;
+    escapeRef.current = dismissAction;
+    return () => { if (escapeRef.current === dismissAction) escapeRef.current = null; };
+  }, [dismissAction, escapeRef]);
   useEffect(() => {
     let gen = 0;
     const load = async () => { const req = ++gen; try { const next = await getPins(chat); if (gen === req) setPins(next); } catch { if (gen === req) notify("Could not load pinned messages"); } };
@@ -247,7 +250,7 @@ export function MessageActions({ chat, canSend, columnClassName, aside, containe
   const participants = Object.values(group?.contacts ?? {}).filter((c) => c !== undefined);
 
   const column = (
-    <>
+    <div className="contents" onKeyDown={(e) => { if (e.key === "Escape" && !e.defaultPrevented && !isImeEvent(e.nativeEvent) && isPlainKey(e.nativeEvent) && !isOverlayTarget(e.target) && dismissAction()) { e.preventDefault(); e.stopPropagation(); } }}>
       {current && (
         <div className="z-20 flex h-10 w-full shrink-0 items-center gap-3 bg-rail px-4 text-[13px] text-white shadow-sm">
           <button type="button" aria-label={`Pinned message ${index % pins.length + 1} of ${pins.length}. Go to message`}
@@ -265,7 +268,7 @@ export function MessageActions({ chat, canSend, columnClassName, aside, containe
         </div>
       )}
       {notice && <div role="status" className="absolute top-16 z-40 rounded-lg bg-[#303537] px-4 py-2 text-sm text-white">{notice}</div>}
-      <dialog ref={picker} aria-label="Choose a reaction" onClose={() => pickReaction(undefined)}
+      <dialog ref={picker} aria-modal="true" aria-label="Choose a reaction" onClose={() => pickReaction(undefined)}
         className="m-auto w-[328px] max-w-[92vw] rounded-xl bg-rail backdrop:bg-black/40" onClick={(e) => { if (e.target === e.currentTarget) picker.current?.close(); }}>
         {reactionTarget && <EmojiPicker inline id="reaction-picker" onDismiss={() => picker.current?.close()} onSelect={(emoji) => { picker.current?.close(); void react(reactionTarget, emoji); }} />}
       </dialog>
@@ -273,14 +276,14 @@ export function MessageActions({ chat, canSend, columnClassName, aside, containe
       {children}
       {selection && (
         <div className="z-30 flex w-full items-center gap-4 bg-rail px-5 py-4 text-white">
-          <button type="button" onClick={() => setSelection(undefined)}>Cancel</button>
+          <button type="button" aria-keyshortcuts="Escape" onClick={() => setSelection(undefined)}>Cancel</button>
           <span aria-live="polite">{selection.length} selected</span>
           <button type="button" className="ml-auto flex items-center gap-2 text-accent disabled:opacity-40" disabled={!selectedMessages.length} onClick={() => setChangeTarget({ targets: selectedMessages, editing: false })}>Delete <TrashIcon size={20} /></button>
           <button type="button" className="flex items-center gap-2 text-accent disabled:opacity-40" disabled={!selection.length} onClick={() => forward(selection)}>Forward <ArrowBendUpRightIcon size={20} /></button>
         </div>
       )}
       {forwarding && <ForwardDialog chat={chat} ids={forwarding} close={() => forward(undefined)} done={(msg) => { forward(undefined); setSelection(undefined); notify(msg); }} />}
-    </>
+    </div>
   );
 
   return (
@@ -334,7 +337,7 @@ function MessageMenu({ message, actions }: { message: Message; actions: Actions 
         {active && <ReactionBar message={message} actions={actions} />}
         <div className={`mx-auto ${PANEL_CLS} ${actions.canSend ? "mt-1" : ""}`}>{items.filter(([show]) => show).map(([, icon, label, onClick]) => <button key={label} type="button" role="menuitem" onClick={onClick}>{icon}{label}</button>)}</div>
       </div>
-      <dialog ref={dialog} className={`${DIALOG_CLS} w-[365px] bg-raised p-6`}>
+      <dialog ref={dialog} aria-modal="true" aria-label="Pin message" className={`${DIALOG_CLS} w-[365px] bg-raised p-6`}>
         <form method="dialog" onSubmit={(e) => { if ((e.nativeEvent as SubmitEvent).submitter?.getAttribute("value") === "pin") actions.pin(message.id, Number(new FormData(e.currentTarget).get("seconds"))); }}>
           <h2 className="mb-3 text-xl font-medium">Pin message</h2>
           <p className="mb-3 text-sm text-white/65">How long should this message stay pinned for everyone in the chat?</p>

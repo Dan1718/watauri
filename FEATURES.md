@@ -27,7 +27,7 @@ Status: `done` | `in-progress` | `planned` | `experimental`
 | --- | --- | --- |
 | Full-text, sender, date & media search | done | SQLite FTS5 global & per-chat search with jump-to-message |
 | Native desktop notifications & tray | done | Tauri notification routing + preview preference |
-| Keyboard shortcuts | in-progress | Ctrl+1–9, Ctrl+↓, Escape, search navigation ([#37](https://github.com/Dan1718/watauri/issues/37)) |
+| Keyboard shortcuts | done | Ctrl+1–9, Ctrl+↓, Escape, search navigation ([docs](./whatsapp-tauri/docs/frontend.md#keyboard-shortcuts), [#37](https://github.com/Dan1718/watauri/issues/37)) |
 | Window/session restore | planned | Remember desktop layout across restarts |
 
 ## Future / Power-User

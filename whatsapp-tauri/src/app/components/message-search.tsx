@@ -1,9 +1,9 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type MutableRefObject } from "react";
 import { FunnelIcon, XIcon } from "@phosphor-icons/react";
 import { searchMessages, type SearchHit } from "../backend";
 import { useCurrentChat } from "../context/current-chat-provider";
 import { useChats, useContacts } from "../context/providers";
-import { getDisplayNameFromJid } from "../utils";
+import { getDisplayNameFromJid, hasOpenModalOrMenu, isImeEvent, isOverlayTarget, isPlainKey } from "../utils";
 
 const EMPTY = { sender: "", mediaType: "", from: "", through: "" };
 const FIELD = "min-w-0 w-full rounded-lg bg-selected p-2 text-sm text-white [color-scheme:dark] focus:outline-accent";
@@ -21,12 +21,16 @@ export function messageQuery(text: string, filters: typeof EMPTY, ids: string[],
 
 export function useMessageSearch(text: string, chatId?: string, onSelect?: () => void) {
   const { contacts, getContact } = useContacts(), [filters, setFilters] = useState(EMPTY), [open, setOpen] = useState(false);
+  const [hitCount, setHitCount] = useState(0), selectHitRef = useRef<((index: number) => void) | null>(null);
   const sender = filters.sender && filters.sender !== "me" ? getContact(filters.sender) : undefined;
   const ids = [filters.sender, sender?.phoneJid, sender?.lidJid].filter((id): id is string => Boolean(id));
   const query = messageQuery(text, filters, ids, chatId), invalid = filters.from && filters.through && filters.from > filters.through;
   const labels = { sender: filters.sender === "me" ? "You" : sender?.displayName ?? filters.sender, mediaType: filters.mediaType, from: `From ${filters.from}`, through: `Through ${filters.through}` };
   const active = (Object.keys(EMPTY) as (keyof typeof EMPTY)[]).filter((k) => filters[k]);
   const update = (key: keyof typeof EMPTY, value: string) => setFilters((prev) => ({ ...prev, [key]: value }));
+  const resetFilters = useCallback(() => { setFilters(EMPTY); setOpen(false); }, []);
+  const hasResults = Boolean(!invalid && query);
+  const openHit = useCallback((index: number) => { selectHitRef.current?.(index); }, []);
 
   const controls = (
     <>
@@ -44,12 +48,45 @@ export function useMessageSearch(text: string, chatId?: string, onSelect?: () =>
       )}
     </>
   );
-  return { controls, filtered: active.length > 0, results: invalid ? <p role="alert">Choose an end date on or after the start date.</p> : query ? <Results key={query} query={query} scoped={Boolean(chatId)} onSelect={onSelect} /> : null };
+  const renderResults = (highlightedHit = -1) => invalid ? <p role="alert">Choose an end date on or after the start date.</p>
+    : query ? <Results key={query} query={query} scoped={Boolean(chatId)} onSelect={onSelect} highlightedIndex={highlightedHit} onHitsChange={setHitCount} selectHitRef={selectHitRef} /> : null;
+  return { controls, filtered: active.length > 0, filtersOpen: open, hasResults, hitCount: hasResults ? hitCount : 0, openHit, resetFilters, renderResults };
 }
 
-function Results({ query, scoped, onSelect }: { query: string; scoped: boolean; onSelect?: () => void }) {
+function SearchHitRow({ hit, scoped, sender, name, showPrefix, isHighlighted, onSelect }: {
+  hit: SearchHit; scoped: boolean; sender: string; name: string; showPrefix: boolean; isHighlighted: boolean; onSelect: () => void;
+}) {
+  const rowRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => { if (isHighlighted) rowRef.current?.scrollIntoView?.({ block: "nearest" }); }, [isHighlighted]);
+  return (
+    <button ref={rowRef} type="button" data-highlighted={isHighlighted || undefined}
+      className={`block w-full rounded-lg px-3 py-3 text-left hover:bg-selected focus-visible:bg-selected ${isHighlighted ? "bg-selected shadow-[inset_0_0_0_2px_#21c063]" : ""}`}
+      onClick={onSelect}>
+      <span className="flex items-center justify-between gap-2"><span className="truncate font-medium text-white">{scoped ? sender : name}</span><time className="shrink-0 text-xs">{new Date(hit.timestamp).toLocaleDateString()}</time></span>
+      <span className="line-clamp-2 break-words">{showPrefix ? `${sender}: ` : ""}{hit.text || hit.attachmentName || hit.mediaType}</span>
+    </button>
+  );
+}
+
+function Results({ query, scoped, onSelect, highlightedIndex = -1, onHitsChange, selectHitRef }: {
+  query: string; scoped: boolean; onSelect?: () => void; highlightedIndex?: number; onHitsChange?: (count: number) => void; selectHitRef?: MutableRefObject<((index: number) => void) | null>;
+}) {
   const [hits, setHits] = useState<SearchHit[]>([]), [offset, setOffset] = useState(0), [state, setState] = useState<"loading" | "more" | "done" | "error">("loading"), [retry, setRetry] = useState(0);
   const { chats: { complete } } = useChats(), { getContact } = useContacts(), { loadCurrentChat } = useCurrentChat();
+  const selectHit = useCallback((hit: SearchHit) => {
+    const chat = complete.find((c) => c.id === hit.chatJid);
+    loadCurrentChat({ chatId: hit.chatJid, page: 0, unreadCount: chat?.unreadCount ?? 0, searchTarget: { id: hit.id } });
+    onSelect?.();
+    document.getElementById("active-chat-panel")?.focus();
+  }, [complete, loadCurrentChat, onSelect]);
+
+  useEffect(() => { onHitsChange?.(hits.length); }, [hits.length, onHitsChange]);
+  useEffect(() => () => onHitsChange?.(0), [onHitsChange]);
+  useEffect(() => {
+    if (!selectHitRef) return;
+    selectHitRef.current = (index) => { const hit = hits[index]; if (hit) selectHit(hit); };
+    return () => { selectHitRef.current = null; };
+  }, [hits, selectHit, selectHitRef]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -67,17 +104,11 @@ function Results({ query, scoped, onSelect }: { query: string; scoped: boolean; 
   return (
     <section aria-label="Message results" className="min-h-0 flex-1 overflow-y-auto text-sm text-secondary">
       <h3 className="sticky top-0 bg-panel px-3 py-2 font-medium text-accent">Messages</h3>
-      {hits.map((hit) => {
+      {hits.map((hit, index) => {
         const chat = complete.find((c) => c.id === hit.chatJid);
         const sender = hit.isFromMe ? "You" : getContact(hit.senderId)?.displayName ?? getDisplayNameFromJid(hit.senderId);
         const name = chat?.groupName || getContact(hit.chatJid)?.displayName || getDisplayNameFromJid(hit.chatJid);
-        return (
-          <button key={hit.id} type="button" className="block w-full rounded-lg px-3 py-3 text-left hover:bg-selected focus-visible:bg-selected"
-            onClick={() => { loadCurrentChat({ chatId: hit.chatJid, page: 0, unreadCount: chat?.unreadCount ?? 0, searchTarget: { id: hit.id } }); onSelect?.(); }}>
-            <span className="flex items-center justify-between gap-2"><span className="truncate font-medium text-white">{scoped ? sender : name}</span><time className="shrink-0 text-xs">{new Date(hit.timestamp).toLocaleDateString()}</time></span>
-            <span className="line-clamp-2 break-words">{!scoped && (chat?.group || hit.isFromMe) ? `${sender}: ` : ""}{hit.text || hit.attachmentName || hit.mediaType}</span>
-          </button>
-        );
+        return <SearchHitRow key={hit.id} hit={hit} scoped={scoped} sender={sender} name={name} showPrefix={!scoped && Boolean(chat?.group || hit.isFromMe)} isHighlighted={index === highlightedIndex} onSelect={() => selectHit(hit)} />;
       })}
       {state === "loading" && <p role="status" className="p-3">Searching…</p>}
       {state === "done" && !hits.length && <p role="status" className="p-3">No matching messages</p>}
@@ -86,13 +117,41 @@ function Results({ query, scoped, onSelect }: { query: string; scoped: boolean; 
   );
 }
 
-export function ChatSearch({ chatId, close }: { chatId: string; close: () => void }) {
-  const [text, setText] = useState(""), { controls, results } = useMessageSearch(text, chatId, close);
+export function ChatSearch({ chatId, close, escapeRef }: { chatId: string; close: () => void; escapeRef?: MutableRefObject<(() => boolean) | null> }) {
+  const [text, setText] = useState(""), [searchIndex, setSearchIndex] = useState(0), inputRef = useRef<HTMLInputElement>(null);
+  const { controls, hasResults, hitCount, openHit, renderResults } = useMessageSearch(text, chatId, close);
+  const highlightedHit = hasResults && hitCount > 0 ? Math.min(searchIndex, hitCount - 1) : -1;
+  const dismiss = useCallback(() => {
+    if (hasOpenModalOrMenu()) return false;
+    if (text) { setText(""); setSearchIndex(0); inputRef.current?.focus(); return true; }
+    close();
+    return true;
+  }, [close, text]);
+  useEffect(() => {
+    if (!escapeRef) return;
+    escapeRef.current = dismiss;
+    return () => { if (escapeRef.current === dismiss) escapeRef.current = null; };
+  }, [dismiss, escapeRef]);
+
   return (
-    <aside aria-label="Search in chat" className="relative flex w-[min(366px,40%)] min-w-72 shrink-0 flex-col gap-3 overflow-y-auto border-l border-white/10 bg-panel p-3 text-white @max-[700px]:absolute @max-[700px]:inset-0 @max-[700px]:w-full [&_button]:cursor-pointer">
-      <div className="flex items-center gap-3"><button type="button" aria-label="Close search" className="p-2" onClick={close}><XIcon size={20} /></button>Search in chat</div>
-      <input autoFocus className={FIELD} aria-label="Search messages" placeholder="Search messages" value={text} onChange={(e) => setText(e.target.value)} />
-      {controls}{results}
+    <aside tabIndex={-1} aria-label="Search in chat"
+      onKeyDown={(e) => { if (e.key === "Escape" && !e.defaultPrevented && !isImeEvent(e.nativeEvent) && isPlainKey(e.nativeEvent) && !isOverlayTarget(e.target) && dismiss()) { e.preventDefault(); e.stopPropagation(); } }}
+      className="relative flex w-[min(366px,40%)] min-w-72 shrink-0 flex-col gap-3 overflow-y-auto border-l border-white/10 bg-panel p-3 text-white outline-none @max-[700px]:absolute @max-[700px]:inset-0 @max-[700px]:w-full [&_button]:cursor-pointer">
+      <div className="flex items-center gap-3"><button type="button" aria-label="Close search" aria-keyshortcuts="Escape" className="p-2" onClick={close}><XIcon size={20} /></button>Search in chat</div>
+      <input ref={inputRef} autoFocus className={FIELD} aria-label="Search messages" placeholder="Search messages" value={text}
+        onChange={(e) => { setText(e.target.value); setSearchIndex(0); }}
+        onKeyDown={(e) => {
+          if (isImeEvent(e.nativeEvent) || !isPlainKey(e.nativeEvent) || !hitCount) return;
+          if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+            e.preventDefault();
+            const cur = highlightedHit < 0 ? 0 : highlightedHit;
+            setSearchIndex(Math.max(0, Math.min(cur + (e.key === "ArrowDown" ? 1 : -1), hitCount - 1)));
+          } else if (e.key === "Enter" && highlightedHit >= 0) {
+            e.preventDefault();
+            if (!e.repeat) openHit(highlightedHit);
+          }
+        }} />
+      {controls}{renderResults(highlightedHit)}
     </aside>
   );
 }

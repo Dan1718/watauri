@@ -137,3 +137,29 @@ export function resolveChatContact(id: string, p: BackendUser | undefined, getCo
     contactAvatar: contact?.contactAvatar || p?.avatar || "", statusMessage: contact?.statusMessage || p?.status || "",
   };
 }
+
+export const isImeEvent = (event: { isComposing?: boolean; keyCode?: number; key?: string }) =>
+  Boolean(event.isComposing || event.keyCode === 229 || event.key === "Process");
+
+export const isPlainKey = (event: { ctrlKey?: boolean; altKey?: boolean; metaKey?: boolean; shiftKey?: boolean }) =>
+  !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey;
+
+export const isCtrlOnly = (event: { ctrlKey?: boolean; altKey?: boolean; metaKey?: boolean; shiftKey?: boolean }) =>
+  Boolean(event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey);
+
+export const hasOpenOverlay = () =>
+  typeof document !== "undefined" && Boolean(document.querySelector('dialog[open], [role="dialog"]:not(dialog), [aria-modal="true"]:not(dialog), [popover]:popover-open, [role="menu"]:not([popover])'));
+
+export const hasOpenModalOrMenu = () =>
+  typeof document !== "undefined" && Boolean(document.querySelector('dialog[open], [aria-modal="true"]:not(dialog), [popover]:popover-open, [role="menu"]:not([popover]), [role="dialog"][aria-label="Emoji picker"]'));
+
+export const isOverlayTarget = (target: EventTarget | null) =>
+  target instanceof Element && Boolean(target.closest('dialog, [role="dialog"], [aria-modal="true"], [role="menu"], [popover]'));
+
+export const isTextEntryTarget = (target: EventTarget | null) =>
+  target instanceof Element && (Boolean(target.closest("input, textarea, select")) || (target instanceof HTMLElement && target.isContentEditable && !target.closest("[data-composer]")));
+
+export function restoreFocus(preferred?: HTMLElement | null, fallbackId = "active-chat-panel") {
+  if (preferred?.isConnected) preferred.focus();
+  else if (typeof document !== "undefined") document.getElementById(fallbackId)?.focus();
+}

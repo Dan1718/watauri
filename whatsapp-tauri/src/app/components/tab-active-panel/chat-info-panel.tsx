@@ -1,4 +1,4 @@
-import { useContext, useEffect, useMemo, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import dayjs from "dayjs";
 import {
   ArchiveBoxIcon, ArrowLeftIcon, ArrowUUpLeftIcon, BellIcon, BellSlashIcon, CaretDownIcon, CaretRightIcon, CaretUpIcon, CheckIcon, ClockIcon, DotsThreeIcon,
@@ -7,7 +7,7 @@ import {
 import type { Pin } from "@/app/backend";
 import { CurrentChatContactsGroup } from "@/app/context/current-chat-provider";
 import { Chat, Contact, ContactsContext, Message, useChats } from "@/app/context/providers";
-import { getDisplayNameFromJid, normalizeJid, resolveContactDisplayName, resolveMessageIdentity, toMs, useAsyncAction } from "@/app/utils";
+import { getDisplayNameFromJid, isImeEvent, isPlainKey, normalizeJid, resolveContactDisplayName, resolveMessageIdentity, toMs, useAsyncAction } from "@/app/utils";
 import { Profile } from "../ui";
 import { PinText, useActions } from "./message-actions";
 
@@ -27,8 +27,9 @@ const formatPinExpiry = (expires: number) => {
   return d.isValid() ? `Expires ${d.format(d.year() === dayjs().year() ? "MMM D" : "MMM D, YYYY")}` : "";
 };
 
-export default function ChatInfoPanel({ chatId, contact, group, messages, userId, onNavigate }: {
-  chatId: string; contact: Contact | null; group: CurrentChatContactsGroup | null; messages: Message[]; userId: string; onNavigate?: () => void;
+export default function ChatInfoPanel({ chatId, contact, group, messages, userId, onNavigate, onClose, escapeRef }: {
+  chatId: string; contact: Contact | null; group: CurrentChatContactsGroup | null; messages: Message[]; userId: string;
+  onNavigate?: () => void; onClose?: () => void; escapeRef?: MutableRefObject<(() => boolean) | null>;
 }) {
   const { chats: { complete }, setChatArchived, setChatMuted, setChatPinned } = useChats();
   const actions = useActions(), getContact = useContext(ContactsContext)?.getContact ?? (() => undefined);
@@ -39,7 +40,22 @@ export default function ChatInfoPanel({ chatId, contact, group, messages, userId
   const [duration, setDuration] = useState("Off"), [durationOpen, setDurationOpen] = useState(false), [overflowOpen, setOverflowOpen] = useState(false);
   const [notes, setNotes] = useState(""), [memberSearch, setMemberSearch] = useState(""), [showAllMembers, setShowAllMembers] = useState(false);
   const [commonGroupsOpen, setCommonGroupsOpen] = useState(false), [commonGroupSearch, setCommonGroupSearch] = useState("");
+  const asideRef = useRef<HTMLElement>(null), durationBtnRef = useRef<HTMLButtonElement>(null), moreBtnRef = useRef<HTMLButtonElement>(null), showMoreGroupsRef = useRef<HTMLButtonElement>(null);
   useEffect(() => { setNotes(localStorage.getItem(`chat-notes:${chatId}`) ?? ""); }, [chatId]);
+
+  const dismissInfoLayer = useCallback(() => {
+    if (document.querySelector('dialog[open], [popover]:popover-open')) return false;
+    if (durationOpen) { setDurationOpen(false); durationBtnRef.current?.focus(); return true; }
+    if (overflowOpen) { setOverflowOpen(false); moreBtnRef.current?.focus(); return true; }
+    if (commonGroupsOpen) { setCommonGroupsOpen(false); (showMoreGroupsRef.current ?? asideRef.current)?.focus(); return true; }
+    if (onClose) { onClose(); return true; }
+    return false;
+  }, [commonGroupsOpen, durationOpen, onClose, overflowOpen]);
+  useEffect(() => {
+    if (!escapeRef) return;
+    escapeRef.current = dismissInfoLayer;
+    return () => { if (escapeRef.current === dismissInfoLayer) escapeRef.current = null; };
+  }, [dismissInfoLayer, escapeRef]);
 
   const commonGroups = useMemo(() => {
     const directId = chat && !chat.group && typeof chat.contactId === "string" ? chat.contactId : null;
@@ -69,7 +85,9 @@ export default function ChatInfoPanel({ chatId, contact, group, messages, userId
   ];
 
   return (
-    <aside aria-label={group ? "Group info" : "Contact info"} className="relative flex h-full w-[min(366px,40%)] min-w-72 shrink-0 flex-col overflow-hidden border-l border-white/10 bg-panel text-white @max-[700px]:absolute @max-[700px]:inset-0 @max-[700px]:w-full [&_button]:cursor-pointer">
+    <aside ref={asideRef} tabIndex={-1} aria-label={group ? "Group info" : "Contact info"}
+      onKeyDown={(e) => { if (e.key === "Escape" && !e.defaultPrevented && !isImeEvent(e.nativeEvent) && isPlainKey(e.nativeEvent) && dismissInfoLayer()) { e.preventDefault(); e.stopPropagation(); } }}
+      className="relative flex h-full w-[min(366px,40%)] min-w-72 shrink-0 flex-col overflow-hidden border-l border-white/10 bg-panel text-white outline-none @max-[700px]:absolute @max-[700px]:inset-0 @max-[700px]:w-full [&_button]:cursor-pointer">
       <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-8">
         <section className="relative flex flex-col items-center pb-3 pt-8 text-center">
           {group && <button type="button" className={`${GREEN_BTN} absolute right-0 top-5 px-1`}>Edit</button>}
@@ -155,7 +173,7 @@ export default function ChatInfoPanel({ chatId, contact, group, messages, userId
         <section className="py-3">
           <label className="mb-2 block text-sm font-medium text-white/70">Disappearing messages</label>
           <div className="relative">
-            <button type="button" aria-expanded={durationOpen} onClick={() => setDurationOpen((v) => !v)} className={`flex w-full items-center justify-between rounded-xl border border-white/10 bg-[#1d1e1e] px-4 py-3 text-left text-sm focus-visible:outline-2 focus-visible:outline-emerald-400 ${durationOpen ? "rounded-b-none border-b-0" : ""}`}>{duration}{durationOpen ? <CaretUpIcon aria-hidden size={22} /> : <CaretDownIcon aria-hidden size={22} />}</button>
+            <button ref={durationBtnRef} type="button" aria-expanded={durationOpen} onClick={() => setDurationOpen((v) => !v)} className={`flex w-full items-center justify-between rounded-xl border border-white/10 bg-[#1d1e1e] px-4 py-3 text-left text-sm focus-visible:outline-2 focus-visible:outline-emerald-400 ${durationOpen ? "rounded-b-none border-b-0" : ""}`}>{duration}{durationOpen ? <CaretUpIcon aria-hidden size={22} /> : <CaretDownIcon aria-hidden size={22} />}</button>
             {durationOpen && <div role="menu" className="absolute inset-x-0 top-full z-30 overflow-hidden rounded-b-xl border border-t-0 border-white/10 bg-[#1d1e1e] py-1 shadow-2xl">{DURATIONS.map((option) => <button key={option} type="button" role="menuitemradio" aria-checked={duration === option} onClick={() => { setDuration(option); setDurationOpen(false); }} className="flex w-full items-center justify-between px-4 py-2.5 text-left text-sm text-white/80 hover:bg-white/8 focus:bg-white/8 focus:outline-none">{option}{duration === option && <CheckIcon aria-hidden size={22} />}</button>)}</div>}
           </div>
         </section>
@@ -164,15 +182,15 @@ export default function ChatInfoPanel({ chatId, contact, group, messages, userId
           <section className="pb-3">
             <h3 className="mb-2 text-sm font-medium text-white/70">{commonGroups.length} {commonGroups.length === 1 ? "group" : "groups"} in common</h3>
             <div>{commonGroups.slice(0, 5).map((c) => <GroupRow chat={c} key={c.id} />)}</div>
-            {commonGroups.length > 5 && <button type="button" onClick={() => setCommonGroupsOpen(true)} className="flex w-full items-center justify-between rounded-lg px-1 py-2 text-sm text-white/70 hover:bg-white/5 hover:text-white focus-visible:outline-2 focus-visible:outline-emerald-400"><span>Show more</span><CaretRightIcon aria-hidden size={22} /></button>}
+            {commonGroups.length > 5 && <button ref={showMoreGroupsRef} type="button" onClick={() => setCommonGroupsOpen(true)} className="flex w-full items-center justify-between rounded-lg px-1 py-2 text-sm text-white/70 hover:bg-white/5 hover:text-white focus-visible:outline-2 focus-visible:outline-emerald-400"><span>Show more</span><CaretRightIcon aria-hidden size={22} /></button>}
           </section>
         )}
       </div>
       <nav aria-label="Chat actions" className="relative grid shrink-0 grid-cols-4 bg-panel px-2 py-2">
         <button type="button" aria-pressed={archived} disabled={archiveAction.busy} onClick={() => void archiveAction.run(() => setChatArchived(chatId, !archived))} className={`${NAV_BTN} ${archived ? "text-emerald-400" : "text-white/60 hover:text-white"}`}>{archived ? <ArrowUUpLeftIcon aria-hidden size={22} /> : <ArchiveBoxIcon aria-hidden size={22} />}<span className="truncate">{archived ? "Unarchive" : "Archive"}</span></button>
         {[{ Icon: ClockIcon, label: "Remind me" }, { Icon: MagnifyingGlassIcon, label: "Search" }].map(({ Icon, label }) => <button key={label} type="button" className={`${NAV_BTN} text-white/60 hover:text-white`}><Icon aria-hidden size={22} /><span className="truncate">{label}</span></button>)}
-        <button type="button" aria-expanded={overflowOpen} aria-label="More chat actions" onClick={() => setOverflowOpen((v) => !v)} className={`${NAV_BTN} text-white/60 hover:text-white`}><DotsThreeIcon aria-hidden size={22} /><span>More</span></button>
-        {overflowOpen && <div className="absolute bottom-[68px] right-3 w-48 overflow-hidden rounded-xl border border-white/10 bg-[#1d1e1e] py-1 shadow-2xl">{(group ? [{ Icon: SignOutIcon, label: "Exit group" }, { Icon: TrashIcon, label: "Delete group" }] : [{ Icon: ProhibitIcon, label: "Block contact" }, { Icon: TrashIcon, label: "Delete chat" }]).map(({ Icon, label }) => <button key={label} type="button" className="flex w-full items-center gap-3 px-4 py-3 text-left text-sm text-[#ff8a8a]"><Icon aria-hidden size={22} />{label}</button>)}</div>}
+        <button ref={moreBtnRef} type="button" aria-expanded={overflowOpen} aria-label="More chat actions" onClick={() => setOverflowOpen((v) => !v)} className={`${NAV_BTN} text-white/60 hover:text-white`}><DotsThreeIcon aria-hidden size={22} /><span>More</span></button>
+        {overflowOpen && <div role="menu" className="absolute bottom-[68px] right-3 w-48 overflow-hidden rounded-xl border border-white/10 bg-[#1d1e1e] py-1 shadow-2xl">{(group ? [{ Icon: SignOutIcon, label: "Exit group" }, { Icon: TrashIcon, label: "Delete group" }] : [{ Icon: ProhibitIcon, label: "Block contact" }, { Icon: TrashIcon, label: "Delete chat" }]).map(({ Icon, label }) => <button key={label} type="button" role="menuitem" className="flex w-full items-center gap-3 px-4 py-3 text-left text-sm text-[#ff8a8a]"><Icon aria-hidden size={22} />{label}</button>)}</div>}
       </nav>
       <section aria-hidden={!commonGroupsOpen} aria-label="Groups in common" inert={!commonGroupsOpen} className={`absolute inset-0 z-40 flex flex-col bg-panel transition-transform duration-300 ease-out motion-reduce:transition-none ${commonGroupsOpen ? "translate-x-0" : "pointer-events-none translate-x-full"}`}>
         <header className="flex shrink-0 items-center gap-3 border-b border-white/10 px-4 py-4"><button type="button" aria-label="Back to contact info" onClick={() => setCommonGroupsOpen(false)} className="flex size-9 items-center justify-center rounded-full text-white/75 hover:bg-white/10 hover:text-white focus-visible:outline-2 focus-visible:outline-emerald-400"><ArrowLeftIcon aria-hidden size={22} /></button><h2 className="text-base font-semibold">Groups in common</h2></header>

@@ -19,6 +19,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -40,6 +41,7 @@ import (
 
 const (
 	changeConflict        = ` ON CONFLICT(chat,id) DO UPDATE SET kind=excluded.kind,at=excluded.at,data=excluded.data WHERE excluded.kind='delete' OR (kind='edit' AND (excluded.kind='revoke' OR excluded.at>at))`
+	messagePinConflict    = ` ON CONFLICT(chat_jid,message_id) DO UPDATE SET changed=excluded.changed,expires=excluded.expires WHERE excluded.changed>message_pins.changed OR (excluded.changed=message_pins.changed AND excluded.expires=0)`
 	reactionColumns       = `COALESCE((SELECT emoji FROM reactions WHERE chat_jid=m.chat_jid AND target=m.id AND reactor=''),''), (SELECT json_group_array(json_object('emoji',emoji,'senderId',CASE WHEN reactor='' THEN COALESCE((SELECT jid FROM cache_account WHERE singleton=1),'') ELSE reactor END,'timestamp',timestamp_ms/1000) ORDER BY timestamp_ms,reactor) FROM reactions WHERE chat_jid=m.chat_jid AND target=m.id AND emoji<>'')`
 	reactionConflict      = ` ON CONFLICT(chat_jid,target,reactor) DO UPDATE SET emoji=excluded.emoji,timestamp_ms=excluded.timestamp_ms WHERE (excluded.timestamp_ms,excluded.emoji='',excluded.emoji) > (reactions.timestamp_ms,reactions.emoji='',reactions.emoji)`
 	maxAttachmentBytes    = 32 << 20
@@ -626,6 +628,9 @@ func (s *UserDataStore) applyPin(chat string, m *waE2E.Message, at time.Time) er
 	if changed <= 0 {
 		changed = at.UnixMilli()
 	}
+	if changed <= 0 {
+		return nil
+	}
 	return s.recordPin(chat, pin.GetKey().GetID(), changed, pin.GetType(), m.GetMessageContextInfo().GetMessageAddOnDurationInSecs())
 }
 
@@ -646,7 +651,7 @@ func (s *UserDataStore) recordPin(chat, id string, changed int64, kind waE2E.Pin
 	if kind == waE2E.PinInChatMessage_PIN_FOR_ALL {
 		expires = changed + int64(cmp.Or(duration, 604800))*1000
 	}
-	_, err := s.db.Exec(`INSERT INTO message_pins(chat_jid,message_id,changed,expires) VALUES(?,?,?,?) ON CONFLICT(chat_jid,message_id) DO UPDATE SET changed=excluded.changed,expires=excluded.expires WHERE excluded.changed>changed OR (excluded.changed=changed AND excluded.expires=0)`, chat, id, changed, expires)
+	_, err := s.db.Exec(`INSERT INTO message_pins(chat_jid,message_id,changed,expires) VALUES(?,?,?,?)`+messagePinConflict, chat, id, changed, expires)
 	return err
 }
 
@@ -682,7 +687,7 @@ func handlePins(w http.ResponseWriter, r *http.Request, chat string) {
 			ID      string  `json:"id"`
 			Seconds *uint32 `json:"seconds"`
 		}
-		to, ok := parseChatJID(chat, false)
+		to, ok := parseChatJID(chat, true)
 		if !ok || json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&body) != nil || body.ID == "" || body.Seconds == nil {
 			return nil, apiError{http.StatusBadRequest, "Invalid pin request"}
 		}
@@ -693,6 +698,12 @@ func handlePins(w http.ResponseWriter, r *http.Request, chat string) {
 		target, err := store.messageTarget(ctx, chat, body.ID)
 		if err != nil {
 			return nil, apiError{http.StatusNotFound, "Message unavailable"}
+		}
+		sender := types.EmptyJID
+		if !target.FromMe {
+			if sender, ok = parseChatJID(target.SenderID, false); !ok {
+				return nil, apiError{http.StatusBadRequest, "Message sender unavailable"}
+			}
 		}
 		client, err := requireWAClient(true)
 		if err != nil {
@@ -711,14 +722,10 @@ func handlePins(w http.ResponseWriter, r *http.Request, chat string) {
 		if seconds != 0 {
 			if pins, err := store.activePins(ctx, chat); err != nil {
 				return nil, apiError{http.StatusInternalServerError, "Could not load pins"}
-			} else if len(pins) >= 3 {
+			} else if len(pins) >= 3 && !slices.ContainsFunc(pins, func(p pinnedMessage) bool { return p.ID == body.ID }) {
 				return nil, apiError{http.StatusConflict, "Unpin a message first"}
 			}
 			kind = waE2E.PinInChatMessage_PIN_FOR_ALL
-		}
-		sender, _ := types.ParseJID(target.SenderID)
-		if target.FromMe {
-			sender = types.EmptyJID
 		}
 		now := time.Now()
 		wire := &waE2E.Message{

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"reflect"
 	"slices"
 	"strings"
@@ -54,7 +55,27 @@ func TestPinsRespectExpiryAndOutOfOrderHistory(t *testing.T) {
 	must(t, store.applyPin("c1", wire, now.Add(time.Second)))
 	must(t, store.historyPin("c1", info))
 	must(t, store.recordPin("c1", "expired", now.Add(-48*time.Hour).UnixMilli(), waE2E.PinInChatMessage_PIN_FOR_ALL, 86400))
+	must(t, store.applyPin("c1", &waE2E.Message{PinInChatMessage: &waE2E.PinInChatMessage{Key: &waCommon.MessageKey{ID: proto.String("m")}, Type: waE2E.PinInChatMessage_PIN_FOR_ALL.Enum()}}, time.Time{}))
+	must(t, store.applyPin("c1", &waE2E.Message{PinInChatMessage: &waE2E.PinInChatMessage{Key: &waCommon.MessageKey{ID: proto.String("m")}, Type: waE2E.PinInChatMessage_UNKNOWN_TYPE.Enum()}}, now))
 	eq(t, len(mustVal(store.activePins(t.Context(), "c1"))(t)), 0)
+}
+
+func TestPinMappingAndRequestValidation(t *testing.T) {
+	newTestStore(t)
+	lid, phone, now := "10001@lid", "15550001@s.whatsapp.net", time.Now()
+	insertMsg(t, Message{ID: "m1", ChatJID: phone, SenderID: phone, Text: "pinned", Timestamp: "2026-01-01T00:00:00Z"}, false)
+	must(t, store.applyPin(lid, &waE2E.Message{
+		PinInChatMessage:   &waE2E.PinInChatMessage{Key: &waCommon.MessageKey{ID: proto.String("m1")}, Type: waE2E.PinInChatMessage_PIN_FOR_ALL.Enum(), SenderTimestampMS: proto.Int64(now.UnixMilli())},
+		MessageContextInfo: &waE2E.MessageContextInfo{MessageAddOnDurationInSecs: proto.Uint32(86400)},
+	}, now))
+	eq(t, len(mustVal(store.activePins(t.Context(), phone))(t)), 0)
+	must(t, store.UpsertJIDMapping(lid, phone))
+	pins := mustVal(store.activePins(t.Context(), phone))(t)
+	failf(t, len(pins) != 1 || pins[0].ID != "m1" || pins[0].Text != "pinned", "migrated pins = %+v", pins)
+
+	eq(t, doReq(handleMessages, http.MethodPost, "/api/chats/status@broadcast/pins", `{"id":"m1","seconds":86400}`).Code, http.StatusBadRequest)
+	insertMsg(t, Message{ID: "bad-sender", ChatJID: phone, SenderID: "invalid", Text: "x", Timestamp: "2026-01-01T00:00:01Z"}, false)
+	eq(t, doReq(handleMessages, http.MethodPost, "/api/chats/"+phone+"/pins", `{"id":"bad-sender","seconds":86400}`).Code, http.StatusBadRequest)
 }
 
 func TestGroupPinPermissions(t *testing.T) {

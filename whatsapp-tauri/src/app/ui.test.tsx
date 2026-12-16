@@ -7,10 +7,11 @@ import { Window } from "happy-dom";
 import { act, useState, type ContextType } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { NotificationChatRouter } from "./components/authenticated-shell";
+import ChatInfoPanel from "./components/tab-active-panel/chat-info-panel";
 import ComposerInput, { toggleStyle } from "./components/tab-active-panel/composer-input";
 import { isJumpToLatestShortcut, MessageList } from "./components/tab-active-panel/current-chat";
 import { MediaSelection } from "./components/tab-active-panel/media";
-import { MessageActions, MessageRow, ForwardDialog, MessageChangeDialog } from "./components/tab-active-panel/message-actions";
+import { ActionContext, ForwardDialog, MessageActions, MessageChangeDialog, MessageRow } from "./components/tab-active-panel/message-actions";
 import Chats, { SyncIndicator } from "./components/tab-panel/chats";
 import { CurrentChatContext, type CurrentChat } from "./context/current-chat-provider";
 import { ChatsContext, ContactsContext, ProfileContext, RealtimeProvider, TabContext, type Chat, type Message } from "./context/providers";
@@ -285,4 +286,106 @@ test("chat messages, sidebar previews, and pinned banner resolve group and every
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test("ChatInfoPanel hides empty pins and shows active pins for direct and group chats with jump and unpin", async () => {
+  await withDom({}, async (root, host) => {
+    const chats = { chats: { complete: [] } } as unknown as ContextType<typeof ChatsContext>;
+    const contacts = { contacts: [], dictionary: [], search: "", error: null, isLoading: false, getContact: () => undefined, filterContacts: () => {} } as unknown as ContextType<typeof ContactsContext>;
+    const baseActions: ContextType<typeof ActionContext> = {
+      toggle: () => {}, forward: () => {}, change: () => {}, react: () => {}, pickReaction: () => {}, reply: () => {}, clear: () => {},
+      jump: () => {}, pin: () => {}, pins: [], canSend: false, notify: () => {},
+    };
+    const contact = { id: "alice@s.whatsapp.net", displayName: "Alice", contactAvatar: "", statusMessage: "" };
+    await act(async () => root.render(
+      <ChatsContext.Provider value={chats}><ContactsContext.Provider value={contacts}><ActionContext.Provider value={baseActions}>
+        <ChatInfoPanel chatId={contact.id} contact={contact} group={null} messages={[]} userId="me@s.whatsapp.net" />
+      </ActionContext.Provider></ContactsContext.Provider></ChatsContext.Provider>,
+    ));
+    expect(host.querySelector('[aria-label="Pinned messages"]')).toBeNull();
+
+    const expires = new Date("2026-12-24T12:00:00Z").getTime();
+    await act(async () => root.render(
+      <ChatsContext.Provider value={chats}><ContactsContext.Provider value={contacts}>
+        <ActionContext.Provider value={{
+          ...baseActions,
+          pins: [
+            { id: "p1", senderId: "me@s.whatsapp.net", isFromMe: true, text: "Check *agenda*", mediaType: "image", expires },
+            { id: "p2", senderId: contact.id, text: "Notes at https://example.com", expires },
+          ],
+        }}>
+          <ChatInfoPanel chatId={contact.id} contact={contact} group={null} messages={[]} userId="me@s.whatsapp.net" />
+        </ActionContext.Provider>
+      </ContactsContext.Provider></ChatsContext.Provider>,
+    ));
+    const directSection = host.querySelector('[aria-label="Pinned messages"]')!;
+    expect(directSection.textContent).toContain("You");
+    expect(directSection.textContent).toContain("Alice");
+    expect(directSection.textContent).toContain("image");
+    expect(directSection.textContent).toContain("Check agenda");
+    expect(directSection.textContent).toContain("Expires Dec 24");
+    expect(directSection.querySelector('button[aria-label^="Unpin"]')).toBeNull();
+
+    const jump = mock(() => {}), pin = mock(() => {}), onNavigate = mock(() => {});
+    const group = { name: "Team", avatar: "", contacts: { "123@lid": { id: "123@lid", displayName: "Maya", contactAvatar: "", statusMessage: "" } } };
+    await act(async () => root.render(
+      <ChatsContext.Provider value={chats}><ContactsContext.Provider value={contacts}>
+        <ActionContext.Provider value={{
+          ...baseActions, canSend: true, jump, pin,
+          pins: [{ id: "g1", senderId: "123@lid", text: "Ping @123", mentionedJids: ["123@lid"], expires }],
+        }}>
+          <ChatInfoPanel chatId="team@g.us" contact={null} group={group} messages={[]} userId="me@s.whatsapp.net" onNavigate={onNavigate} />
+        </ActionContext.Provider>
+      </ContactsContext.Provider></ChatsContext.Provider>,
+    ));
+    const groupSection = host.querySelector('[aria-label="Pinned messages"]')!;
+    expect(groupSection.textContent).toContain("Maya");
+    expect(groupSection.textContent).toContain("Ping @Maya");
+    const buttons = groupSection.querySelectorAll("button");
+    expect(buttons).toHaveLength(2);
+    await act(async () => { buttons[0].click(); });
+    expect(jump).toHaveBeenCalledWith("g1"); expect(onNavigate).toHaveBeenCalledTimes(1); expect(pin).not.toHaveBeenCalled();
+    await act(async () => { buttons[1].click(); });
+    expect(pin).toHaveBeenCalledWith("g1", 0); expect(jump).toHaveBeenCalledTimes(1); expect(onNavigate).toHaveBeenCalledTimes(1);
+  });
+});
+
+test("MessageActions shares active pins with ChatInfoPanel, loads off-window targets, and unpins", async () => {
+  const expires = Date.now() + 86_400_000;
+  let pins = [{ id: "m-old", senderId: "alice@s.whatsapp.net", text: "Important update", expires }];
+  const requests: string[] = [];
+  await withDom({
+    EventSource: class { addEventListener() {} removeEventListener() {} close() {} },
+    fetch: async (input: string, init?: RequestInit) => {
+      const url = String(input);
+      requests.push(`${init?.method ?? "GET"} ${url}`);
+      if (init?.method === "POST" && url.endsWith("/pins")) { pins = []; return Response.json(true); }
+      if (url.endsWith("/pins")) return Response.json(pins);
+      return Response.json([]);
+    },
+  }, async (root, host) => {
+    const loadTarget = mock(async () => {}), onNavigate = mock(() => {});
+    const chats = { chats: { complete: [] } } as unknown as ContextType<typeof ChatsContext>;
+    const contacts = { contacts: [], dictionary: [], search: "", error: null, isLoading: false, getContact: () => undefined, filterContacts: () => {} } as unknown as ContextType<typeof ContactsContext>;
+    const contact = { id: "alice@s.whatsapp.net", displayName: "Alice", contactAvatar: "", statusMessage: "" };
+    await act(async () => root.render(
+      <RealtimeProvider><ChatsContext.Provider value={chats}><ContactsContext.Provider value={contacts}>
+        <ProfileContext.Provider value={{ profile: { id: "me@s.whatsapp.net", name: "Me", blueTickEnabled: true, readReceiptsEnabled: true, avatarUrl: "" }, isLoading: false, setReadReceiptsEnabled: () => {} }}>
+          <CurrentChatContext.Provider value={makeCurrentChat({ chatId: contact.id, contact, loadTarget })}>
+            <MessageActions chat={contact.id} canSend aside={<ChatInfoPanel chatId={contact.id} contact={contact} group={null} messages={[]} userId="me@s.whatsapp.net" onNavigate={onNavigate} />}>
+              <span>Messages</span>
+            </MessageActions>
+          </CurrentChatContext.Provider>
+        </ProfileContext.Provider>
+      </ContactsContext.Provider></ChatsContext.Provider></RealtimeProvider>,
+    ));
+    expect(requests).toEqual(["GET http://localhost:8090/api/chats/alice%40s.whatsapp.net/pins"]);
+    const section = host.querySelector('[aria-label="Pinned messages"]')!;
+    expect(section.textContent).toContain("Important update");
+    await act(async () => { section.querySelector("button")!.click(); });
+    expect(loadTarget).toHaveBeenCalledWith("m-old"); expect(onNavigate).toHaveBeenCalledTimes(1);
+    await act(async () => { section.querySelector<HTMLButtonElement>('button[aria-label^="Unpin"]')!.click(); });
+    expect(requests.filter((r) => r.startsWith("POST"))).toEqual(["POST http://localhost:8090/api/chats/alice%40s.whatsapp.net/pins"]);
+    expect(host.querySelector('[aria-label="Pinned messages"]')).toBeNull();
+  });
 });

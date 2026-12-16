@@ -319,6 +319,7 @@ const ComposerSlot = ({ children }: { children: ReactNode }) => <div className={
 
 export default function CurrentChat() {
   const [scrollToBottomRequest, setScrollToBottomRequest] = useState(0), [searchOpen, setSearchOpen] = useState(false), [infoOpen, setInfoOpen] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
   const chat = useCurrentChat(), { chats: { complete } } = useChats(), { profile: { blueTickEnabled, id: userId } } = useProfile(), { getContact } = useContacts();
 
   const openMentionedChat = useCallback((jid: string) => {
@@ -348,16 +349,15 @@ export default function CurrentChat() {
     return (
       <section className="flex h-full min-h-0 w-full flex-col overflow-hidden">
         <MediaSelection chatId={chat.chatId} header={(start) => <ContactHeader onSelectMedia={start} infoOpen={infoOpen} searching={searchOpen} onSearch={() => { setInfoOpen(false); setSearchOpen((o) => !o); }} onToggleInfo={() => { setSearchOpen(false); setInfoOpen((o) => !o); }} />}>
-          <div className="@container relative flex min-h-0 flex-1 overflow-hidden">
-            <div className={`relative flex min-h-0 min-w-0 flex-1 flex-col items-center justify-end bg-panel bg-[url('/background.webp')] bg-repeat bg-[length:594px_auto] ${infoOpen || searchOpen ? "@max-[700px]:invisible" : ""}`}>
-              <MessageActions key={chat.chatId} chat={chat.chatId} canSend={!cannotSend && chat.canUseWhatsApp}>
-                <MessageList key={`messages:${chat.chatId}`} blueTickEnabled={blueTickEnabled} onOpenMention={openMentionedChat} scrollToBottomRequest={scrollToBottomRequest} />
-                <ComposerSlot>{cannotSend ? <div className="z-30 w-full px-4 pb-2 pt-2"><p className="rounded-full bg-raised px-4 py-3 text-center text-sm text-white/55" role="status">You don&apos;t have permission to send a message</p></div> : <Composer key={`composer:${chat.chatId}`} chatId={chat.chatId} sendMessage={chat.sendMessage} canUseWhatsApp={chat.canUseWhatsApp} onSent={() => setScrollToBottomRequest((r) => r + 1)} />}</ComposerSlot>
-              </MessageActions>
-            </div>
-            {searchOpen && <ChatSearch key={chat.chatId} chatId={chat.chatId} close={() => setSearchOpen(false)} />}
-            {infoOpen && <ChatInfoPanel key={chat.chatId} chatId={chat.chatId} contact={chat.contact} group={chat.group} messages={chat.messages} userId={userId} />}
-          </div>
+          <MessageActions key={chat.chatId} chat={chat.chatId} canSend={!cannotSend && chat.canUseWhatsApp} containerRef={containerRef}
+            columnClassName={`relative flex min-h-0 min-w-0 flex-1 flex-col items-center justify-end bg-panel bg-[url('/background.webp')] bg-repeat bg-[length:594px_auto] ${infoOpen || searchOpen ? "@max-[700px]:invisible" : ""}`}
+            aside={<>
+              {searchOpen && <ChatSearch key={chat.chatId} chatId={chat.chatId} close={() => setSearchOpen(false)} />}
+              {infoOpen && <ChatInfoPanel key={chat.chatId} chatId={chat.chatId} contact={chat.contact} group={chat.group} messages={chat.messages} userId={userId} onNavigate={() => { if ((containerRef.current?.clientWidth || window.innerWidth) < 700) setInfoOpen(false); }} />}
+            </>}>
+            <MessageList key={`messages:${chat.chatId}`} blueTickEnabled={blueTickEnabled} onOpenMention={openMentionedChat} scrollToBottomRequest={scrollToBottomRequest} />
+            <ComposerSlot>{cannotSend ? <div className="z-30 w-full px-4 pb-2 pt-2"><p className="rounded-full bg-raised px-4 py-3 text-center text-sm text-white/55" role="status">You don&apos;t have permission to send a message</p></div> : <Composer key={`composer:${chat.chatId}`} chatId={chat.chatId} sendMessage={chat.sendMessage} canUseWhatsApp={chat.canUseWhatsApp} onSent={() => setScrollToBottomRequest((r) => r + 1)} />}</ComposerSlot>
+          </MessageActions>
         </MediaSelection>
       </section>
     );

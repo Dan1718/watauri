@@ -1,13 +1,17 @@
 package main
 
 import (
+	"cmp"
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -16,6 +20,7 @@ import (
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/proto/waHistorySync"
+	"go.mau.fi/whatsmeow/proto/waWeb"
 	wastore "go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types"
@@ -23,93 +28,83 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
+	sqlite "modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
+)
+
+const (
+	pairingQRTimeout       = 30 * time.Second
+	latestWAVersionTimeout = 10 * time.Second
+	relinkError            = "The WhatsApp session ended. Restart WaTauri to link a device again."
+	clientOutdatedError    = "WhatsApp rejected the current client version. Restart the backend to fetch the latest version and try again."
+	historyBatchMessages   = 100
+	historyQueueBytes      = 16 << 20
+	historyQueueChunks     = 4
+	rosterBatchSize        = 32
 )
 
 var (
 	errInvalidChatID  = errors.New("invalid chat ID")
 	errWAUnavailable  = errors.New("WhatsApp client is unavailable")
 	errPersistMessage = errors.New("failed to store message")
+	fetchWAVersion    sync.Once
+	syncLog           = log.Default()
 )
 
+func logSlowSyncWait(operation string, wait time.Duration) {
+	if wait >= 100*time.Millisecond {
+		syncLog.Printf("[sync] slow_lock operation=%s wait=%s", operation, wait.Round(time.Millisecond))
+	}
+}
+
 type WAManager struct {
-	client            *whatsmeow.Client
-	historyWrites     historyWritePriority
-	chatPinWrites     sync.Mutex
-	restorePinsOnce   sync.Once
-	pinWrites         sync.Mutex
-	outgoing          outgoingQueue
-	status            string
-	paired            bool
-	authError         string
-	qrCode            string // base64 PNG data URL of the current QR
-	store             *UserDataStore
-	mu                sync.RWMutex
-	avatarLocks       sync.Map // JID string -> *sync.Mutex; serializes fetches and removal per avatar.
-	avatarRefreshes   sync.Map // JID string -> *avatarRefreshFlight; coalesces concurrent refreshes.
-	avatarSlots       chan struct{}
-	avatarBackfillMu  sync.Mutex
-	avatarBackfillRun bool
-	pairingAttempt    uint64
-	pairingQRTimeout  time.Duration // zero uses pairingQRTimeout
-	getQRChannel      func(context.Context) (<-chan whatsmeow.QRChannelItem, error)
-	connectForPairing func() error
-	historySyncMu     sync.Mutex
-	historySyncs      map[string]*historySyncStats
+	client                                                    *whatsmeow.Client
+	store                                                     *UserDataStore
+	historyWrites                                             priorityGate
+	chatPinWrites, pinWrites, avatarBackfillMu, historySyncMu sync.Mutex
+	restorePinsOnce                                           sync.Once
+	outgoing                                                  outgoingQueue
+	mu                                                        sync.RWMutex
+	status, authError, qrCode                                 string
+	paired, avatarBackfillRun                                 bool
+	avatarLocks, avatarRefreshes                              sync.Map
+	avatarSlots                                               chan struct{}
+	pairingAttempt                                            uint64
+	pairingQRTimeout                                          time.Duration
+	getQRChannel                                              func(context.Context) (<-chan whatsmeow.QRChannelItem, error)
+	connectForPairing                                         func() error
+	historySyncs                                              map[string]*historySyncStats
 }
 
 type historySyncStats struct {
-	startedAt            time.Time
-	traceID              string
-	chunks               int
-	progress             uint32
-	conversationsSeen    int
-	conversationsStored  int
-	conversationsSkipped int
-	messagesSeen         int
-	messagesStored       int
-	messagesSkipped      int
-	pushnamesStored      int
-	pushnamesSeen        int
-	jidMappingsStored    int
-	jidMappingsSeen      int
-	jidMappingsSkipped   int
+	startedAt                                                                              time.Time
+	chunks                                                                                 int
+	progress                                                                               uint32
+	conversationsSeen, conversationsStored, conversationsSkipped                           int
+	messagesSeen, messagesStored, messagesSkipped                                          int
+	pushnamesStored, pushnamesSeen, jidMappingsStored, jidMappingsSeen, jidMappingsSkipped int
 }
 
-const pairingQRTimeout = 30 * time.Second
-const latestWAVersionTimeout = 10 * time.Second
-
-const relinkError = "The WhatsApp session ended. Restart WaTauri to link a device again."
-
-const clientOutdatedError = "WhatsApp rejected the current client version. Restart the backend to fetch the latest version and try again."
+type authState struct {
+	Status string `json:"status"`
+	QR     string `json:"qr"`
+	Error  string `json:"error"`
+	Paired bool   `json:"paired"`
+}
 
 func newWAManager(store *UserDataStore) (*WAManager, error) {
-	log.Println("[wa] Opening session store: wa-session.db")
 	storeContainer, err := sqlstore.New(context.Background(), "sqlite3", "file:wa-session.db?_foreign_keys=on", nil)
 	if err != nil {
 		return nil, err
 	}
-
-	log.Println("[wa] Looking up stored device...")
 	device, err := storeContainer.GetFirstDevice(context.Background())
 	if err != nil {
-		log.Printf("[wa] GetFirstDevice error: %v", err)
 		return nil, err
 	}
-
-	if device.ID != nil {
-		log.Printf("[wa] Found stored device (ID: %v)", device.ID)
-	} else {
-		log.Println("[wa] No stored device found, will need QR pairing")
-	}
 	wastore.SetOSInfo("WaTauri", [3]uint32{0, 1, 0})
-	log.Println("[wa] Linked device name set to WaTauri")
-
 	device.Platform = "Tauri"
-	log.Printf("[wa] Device platform set to %s", device.Platform)
-
 	client := whatsmeow.NewClient(device, nil)
-	client.EmitAppStateEventsOnFullSync = true
-	client.InitialAutoReconnect = true
+	client.EmitAppStateEventsOnFullSync, client.InitialAutoReconnect = true, true
 	wa := &WAManager{client: client, status: "unauthenticated", store: store, avatarSlots: make(chan struct{}, 4)}
 	if device.ID != nil {
 		wa.bindCache(device.ID.ToNonAD().String(), true)
@@ -117,13 +112,13 @@ func newWAManager(store *UserDataStore) (*WAManager, error) {
 		return nil, fmt.Errorf("prepare cache ownership: %w", err)
 	}
 	syncTiming := os.Getenv("WATAURI_LOG_SYNC_TIMING") == "1"
-	offline := syncMeter{notify: func(state string, metrics SyncMetrics) {
-		publishRealtime(RealtimeEvent{Type: "sync", SyncType: "offline", SyncState: state, Metrics: &metrics})
+	offline := syncMeter{notify: func(state string, m SyncMetrics) {
+		realtimeHub.Publish(RealtimeEvent{Type: "sync", SyncType: "offline", SyncState: state, Metrics: &m})
 	}}
 	history := newHistoryQueue(wa, syncTiming)
-	client.AddEventHandler(func(evt interface{}) {
-		eventCtx, finishEventTrace := traceStart(context.Background(), "whatsapp.event", map[string]any{"type": fmt.Sprintf("%T", evt)})
-		defer func() { finishEventTrace(nil) }()
+	client.AddEventHandler(func(evt any) {
+		ctx, finish := traceStart(context.Background(), "whatsapp.event", map[string]any{"type": fmt.Sprintf("%T", evt)})
+		defer finish(nil)
 		switch evt.(type) {
 		case *events.PairSuccess, *events.Connected, *events.Disconnected, *events.ClientOutdated, *events.LoggedOut:
 		default:
@@ -135,148 +130,84 @@ func newWAManager(store *UserDataStore) (*WAManager, error) {
 		case *events.PairSuccess:
 			wa.bindCache(v.ID.ToNonAD().String(), false)
 			if client.IsLoggedIn() {
-				wa.onConnected(eventCtx)
+				wa.onConnected(ctx)
 			}
 		case *events.Connected:
-			wa.onConnected(eventCtx)
+			wa.onConnected(ctx)
 		case *events.Disconnected:
 			offline.end("disconnected")
 			wa.mu.Lock()
 			if wa.paired && wa.status != "client_outdated" {
-				wa.status = "offline"
-				wa.authError = ""
+				wa.status, wa.authError = "offline", ""
 			}
 			wa.qrCode = ""
 			wa.mu.Unlock()
-			log.Println("[wa] Disconnected from WhatsApp")
 		case *events.ClientOutdated:
 			wa.mu.Lock()
-			wa.status = "client_outdated"
-			wa.authError = clientOutdatedError
-			wa.qrCode = ""
+			wa.status, wa.authError, wa.qrCode = "client_outdated", clientOutdatedError, ""
 			wa.mu.Unlock()
-			log.Printf("[wa] Client version rejected by WhatsApp: %s", clientOutdatedError)
 		case *events.OfflineSyncPreview:
 			offline.begin(fmt.Sprintf("offline expected_messages=%d expected_receipts=%d", v.Messages, v.Receipts), nil, 0)
-			if syncTiming {
-				log.Printf("[wa] offline sync preview total=%d messages=%d receipts=%d", v.Total, v.Messages, v.Receipts)
-			}
 		case *events.OfflineSyncCompleted:
 			offline.end("completed")
-			if syncTiming {
-				log.Printf("[wa] offline sync completed count=%d", v.Count)
-			}
-		case *events.Archive:
-			if wa.store != nil && v.Action != nil && v.Action.Archived != nil {
-				if err := wa.store.applyChatArchive(v.JID, v.Action.GetArchived(), v.Timestamp.UnixMilli()); err != nil {
-					log.Printf("[wa] archive: %v", err)
-				}
-			}
-		case *events.UnarchiveChatsSetting:
-			if wa.store != nil && v.Action != nil && v.Action.UnarchiveChats != nil {
-				if err := wa.store.setAutoUnarchive(v.Action.GetUnarchiveChats(), max(1, v.Timestamp.UnixMilli())); err != nil {
-					log.Printf("[wa] archive setting: %v", err)
-				}
-			}
-		case *events.DeleteForMe:
-			if wa.store == nil {
-				break
-			}
-			if err := wa.store.changeMessage(v.ChatJID.ToNonAD().String(), messageChange{Kind: "delete", ID: v.MessageID, At: v.Timestamp.UnixMilli()}); err != nil {
-				log.Print(err)
-			}
-		case *events.Pin:
-			if v.Action != nil {
-				if err := wa.store.applyChatPin(v.JID, v.Action.GetPinned(), v.Timestamp.UnixMilli()); err != nil {
-					log.Printf("[wa] chat pin: %v", err)
-				}
-			}
-		case *events.Message:
-			var started time.Time
-			if syncTiming {
-				started = time.Now()
-			}
-			if wa.store == nil {
-				log.Println("[wa] Skipping message: store is nil")
-				break
-			}
-
-			inserted := wa.handleCurrentMessage(eventCtx, v, syncTiming, started)
-			offline.add(1, boolToInt(inserted), 0, 0)
-		case *events.Receipt:
-			log.Printf("[wa] Event: receipt type=%s ids=%v chat=%s sender=%s", v.Type, v.MessageIDs, v.Chat, v.Sender)
-			if len(v.MessageIDs) > 0 && wa.store != nil {
-				ids := v.MessageIDs
-				newStatus := "delivered"
-				if v.Type == "read" {
-					newStatus = "read"
-				}
-				if v.Type != "read-self" {
-					ids = wa.outgoing.captureReceipts(ids, newStatus)
-					if len(ids) == 0 {
-						break
-					}
-				}
-				chatJID := v.Chat.String()
-				if canonical, err := wa.store.CanonicalDirectChatJID(chatJID); err == nil {
-					chatJID = canonical
-				}
-				var err error
-				if v.Type == "read-self" {
-					_, err = wa.store.MarkChatRead(chatJID, ids)
-				} else {
-					err = wa.store.UpdateMessageStatusContext(eventCtx, ids, newStatus)
-				}
-				if err != nil {
-					log.Printf("[wa] Failed to update receipt status for %v: %v", v.MessageIDs, err)
-				} else {
-					publishRealtime(RealtimeEvent{Type: "receipt", ChatID: chatJID, MessageIDs: ids})
-					if v.Type == "read-self" {
-						publishRealtime(RealtimeEvent{Type: "chat", ChatID: chatJID})
-					}
-				}
-			}
-		case *events.Presence:
-			log.Printf("[wa] Event: presence from=%s unavailable=%v lastSeen=%v", v.From, v.Unavailable, v.LastSeen)
+		case *events.LoggedOut:
+			offline.end("logged_out")
+			wa.endSession()
 		case *events.Picture:
-			jid := v.JID.ToNonAD()
-			if v.Remove {
-				go wa.removeAvatar(jid, jid.Server == types.GroupServer)
+			if jid := v.JID.ToNonAD(); v.Remove {
+				go func() {
+					defer wa.lockAvatar(jid)()
+					wa.removeAvatarLocked(context.Background(), jid, jid.Server == types.GroupServer)
+				}()
 			} else {
-				go wa.refreshAvatar(eventCtx, jid)
+				go func() { _ = wa.refreshAvatarWithRetries(ctx, jid, false) }()
 			}
 		case *events.GroupInfo:
 			wa.handleGroupInfoEvent(v)
 		case *events.JoinedGroup:
-			if _, err := wa.persistGroupInfo(v.GroupInfo); err != nil {
-				log.Printf("[wa] failed to persist joined group %s: %v", v.JID, err)
+			_, _ = wa.persistGroupSnapshot(v.GroupInfo, nil, &rosterStats{})
+		default:
+			if wa.store == nil {
+				return
 			}
-		case *events.HistorySync:
-			if wa.store != nil && v.Data != nil {
-				history.enqueue(v.Data)
-			}
-		case *events.PushName:
-			log.Printf("[wa] Event: pushName jid=%s old=%q new=%q", v.JID, v.OldPushName, v.NewPushName)
-			if wa.store != nil {
-				if err := wa.store.UpsertContact(User{
-					ID:       v.JID.String(),
-					PushName: v.NewPushName,
-				}); err == nil {
-					go wa.fetchMissingAvatar(eventCtx, v.JID)
-					publishRealtime(RealtimeEvent{Type: "chat"})
+			switch v := evt.(type) {
+			case *events.Archive:
+				if v.Action != nil && v.Action.Archived != nil {
+					_ = wa.store.applyChatArchive(v.JID, v.Action.GetArchived(), v.Timestamp.UnixMilli())
+				}
+			case *events.UnarchiveChatsSetting:
+				if v.Action != nil && v.Action.UnarchiveChats != nil {
+					_ = wa.store.setAutoUnarchive(v.Action.GetUnarchiveChats(), max(1, v.Timestamp.UnixMilli()))
+				}
+			case *events.DeleteForMe:
+				_ = wa.store.changeMessage(v.ChatJID.ToNonAD().String(), messageChange{Kind: "delete", ID: v.MessageID, At: v.Timestamp.UnixMilli()})
+			case *events.Pin:
+				if v.Action != nil {
+					_ = wa.store.applyChatPin(v.JID, v.Action.GetPinned(), v.Timestamp.UnixMilli())
+				}
+			case *events.Message:
+				stored := 0
+				if wa.handleCurrentMessage(ctx, v, syncTiming, time.Now()) {
+					stored = 1
+				}
+				offline.add(1, stored, 0, 0)
+			case *events.Receipt:
+				if len(v.MessageIDs) > 0 {
+					wa.handleReceipt(ctx, v)
+				}
+			case *events.HistorySync:
+				if v.Data != nil {
+					history.enqueue(v.Data)
+				}
+			case *events.PushName:
+				if wa.store.UpsertContact(User{ID: v.JID.String(), PushName: v.NewPushName}) == nil {
+					go wa.fetchMissingAvatar(ctx, v.JID)
+					realtimeHub.Publish(RealtimeEvent{Type: "chat"})
 				}
 			}
-		case *events.LoggedOut:
-			offline.end("logged_out")
-			wa.endSession()
-			log.Println("[wa] Logged out (session revoked)")
-		default:
-			log.Printf("[wa] Event: unhandled type=%T", evt)
 		}
 	})
-
 	if wa.paired {
-		log.Println("[wa] Auto-connecting with stored session...")
 		go func() {
 			if err := wa.connect(); err != nil {
 				wa.mu.Lock()
@@ -288,228 +219,502 @@ func newWAManager(store *UserDataStore) (*WAManager, error) {
 			}
 		}()
 	}
-
 	return wa, nil
 }
 
-func (wa *WAManager) beginHistorySync(data *waHistorySync.HistorySync) historySyncStats {
-	syncType := data.GetSyncType().String()
-	wa.historySyncMu.Lock()
+// --- Sync Meter, Queues & History Sync ---
+
+type syncMeter struct {
+	notify                 func(string, SyncMetrics)
+	mu                     sync.Mutex
+	label                  string
+	start, last            time.Time
+	seen, stored, previous int
+	parse, persist         time.Duration
+	progress               uint32
+	queue                  *historyQueue
+	timer                  *time.Timer
+}
+
+func (m *syncMeter) begin(label string, queue *historyQueue, progress uint32) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.timer != nil {
+		m.timer.Stop()
+	}
+	now := time.Now()
+	m.start, m.last, m.label, m.queue, m.progress = now, now, label, queue, progress
+	m.seen, m.stored, m.previous, m.parse, m.persist = 0, 0, 0, 0, 0
+	syncLog.Printf("[sync] %s started", label)
+	if m.notify != nil {
+		m.notify("running", SyncMetrics{})
+	}
+	m.schedule()
+}
+
+func (m *syncMeter) schedule() {
+	var timer *time.Timer
+	timer = time.AfterFunc(5*time.Second, func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if m.timer == timer {
+			m.report("running", time.Now())
+			m.schedule()
+		}
+	})
+	m.timer = timer
+}
+func (m *syncMeter) add(seen, stored int, parse, persist time.Duration) {
+	m.mu.Lock()
+	if m.timer != nil {
+		m.seen, m.stored, m.parse, m.persist = m.seen+seen, m.stored+stored, m.parse+parse, m.persist+persist
+	}
+	m.mu.Unlock()
+}
+func (m *syncMeter) end(state string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.timer != nil {
+		m.timer.Stop()
+		m.timer = nil
+		m.report(state, time.Now())
+	}
+}
+
+func (m *syncMeter) report(state string, now time.Time) {
+	elapsed, interval := now.Sub(m.start), now.Sub(m.last)
+	rate := float64(m.seen-m.previous) / max(interval.Seconds(), 1e-9)
+	if m.notify != nil {
+		m.notify(state, SyncMetrics{Processed: m.seen, ElapsedSeconds: int(elapsed.Seconds()), MessagesPerSecond: rate})
+	}
+	extra := ""
+	if m.queue != nil {
+		m.queue.ready.L.Lock()
+		pending := len(m.queue.pending)
+		m.queue.ready.L.Unlock()
+		extra = fmt.Sprintf(" progress=%d%% queued=%d parse=%s persist=%s", m.progress, pending, m.parse.Round(time.Millisecond), m.persist.Round(time.Millisecond))
+	}
+	syncLog.Printf("[sync] %s %s elapsed=%s processed=%d stored=%d skipped=%d msg_per_sec=%.2f avg_msg_per_sec=%.2f%s",
+		m.label, state, elapsed.Round(time.Millisecond), m.seen, m.stored, m.seen-m.stored, rate, float64(m.seen)/max(elapsed.Seconds(), 1e-9), extra)
+	m.previous, m.last = m.seen, now
+}
+
+type outgoingWrite struct {
+	message    Message
+	ctx        context.Context
+	retryDelay time.Duration
+}
+
+type outgoingQueue struct {
+	mu      sync.Mutex
+	tracked map[string]*outgoingWrite
+	ready   []*outgoingWrite
+	running bool
+}
+
+func (wa *WAManager) enqueueOutgoing(w *outgoingWrite) {
+	wa.outgoing.mu.Lock()
+	wa.enqueueOutgoingLocked(w)
+	wa.outgoing.mu.Unlock()
+}
+func (wa *WAManager) enqueueOutgoingLocked(w *outgoingWrite) {
+	q := &wa.outgoing
+	wa.store.mu.reservePriorityWrite()
+	if q.ready = append(q.ready, w); !q.running {
+		q.running = true
+		go wa.persistOutgoingQueue()
+	}
+}
+func (q *outgoingQueue) captureReceipts(ids []string, status string) []string {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	var stored []string
+	for _, id := range ids {
+		if w := q.tracked[id]; w != nil {
+			if status == "read" || w.message.Status == "sent" {
+				w.message.Status = status
+			}
+		} else {
+			stored = append(stored, id)
+		}
+	}
+	return stored
+}
+func (wa *WAManager) persistOutgoingQueue() {
+	q := &wa.outgoing
+	for {
+		q.mu.Lock()
+		if len(q.ready) == 0 {
+			q.ready, q.running = nil, false
+			q.mu.Unlock()
+			return
+		}
+		w := q.ready[0]
+		q.ready[0], q.ready = nil, q.ready[1:]
+		msg := w.message
+		q.mu.Unlock()
+		wa.store.mu.lockWriter(true)
+		_, err := wa.store.insertMessageLocked(w.ctx, msg, false, true)
+		wa.store.mu.Unlock()
+		if err != nil {
+			log.Printf("[wa] Failed to persist acknowledged message %s, retrying: %v", msg.ID, err)
+			w.retryDelay = min(30*time.Second, max(time.Second, 2*w.retryDelay))
+			time.AfterFunc(w.retryDelay, func() { wa.enqueueOutgoing(w) })
+			continue
+		}
+		q.mu.Lock()
+		if msg.Status != w.message.Status {
+			wa.enqueueOutgoingLocked(w)
+		} else {
+			delete(q.tracked, msg.ID)
+		}
+		q.mu.Unlock()
+		realtimeHub.Publish(RealtimeEvent{Type: "message", ChatID: msg.ChatJID, MessageIDs: []string{msg.ID}, ClientSendID: msg.ClientSendID})
+	}
+}
+
+type queuedHistory struct {
+	data *waHistorySync.HistorySync
+	size int
+}
+type historyQueue struct {
+	ready         *sync.Cond
+	pending       []queuedHistory
+	bytes, active int
+}
+
+func newHistoryQueue(wa *WAManager, syncTiming bool) *historyQueue {
+	q := &historyQueue{ready: sync.NewCond(&sync.Mutex{})}
+	go func() {
+		for {
+			q.ready.L.Lock()
+			for len(q.pending) == 0 {
+				q.ready.Wait()
+			}
+			next := q.pending[0]
+			q.pending[0], q.pending = queuedHistory{}, q.pending[1:]
+			q.ready.L.Unlock()
+			wa.processHistoryChunk(next.data, syncTiming, q)
+			q.ready.L.Lock()
+			q.bytes, q.active = q.bytes-next.size, q.active-1
+			q.ready.Broadcast()
+			q.ready.L.Unlock()
+		}
+	}()
+	return q
+}
+
+func (q *historyQueue) enqueue(data *waHistorySync.HistorySync) {
+	size := proto.Size(data)
+	q.ready.L.Lock()
+	defer q.ready.L.Unlock()
+	for q.active >= historyQueueChunks || (q.active > 0 && q.bytes+size > historyQueueBytes) {
+		q.ready.Wait()
+	}
+	q.pending, q.bytes, q.active = append(q.pending, queuedHistory{data, size}), q.bytes+size, q.active+1
+	q.ready.Broadcast()
+}
+
+func (wa *WAManager) writeHistoryMetadata(write func() error) error {
+	wa.historyWrites.acquire(false, false)
+	defer wa.historyWrites.release()
+	return write()
+}
+func (wa *WAManager) getHistorySyncLocked(syncType string) (*historySyncStats, bool) {
 	if wa.historySyncs == nil {
-		wa.historySyncs = make(map[string]*historySyncStats)
+		wa.historySyncs = map[string]*historySyncStats{}
 	}
-	if wa.historySyncs[syncType] == nil {
-		stats := &historySyncStats{startedAt: time.Now()}
-		if traceEnabled {
-			stats.traceID = newTraceID()
-		}
-		wa.historySyncs[syncType] = stats
-		realtimeHub.BeginHistorySync(syncType)
-		log.Printf("[wa] history sync started type=%s", syncType)
+	if s := wa.historySyncs[syncType]; s != nil {
+		return s, false
 	}
-	snapshot := *wa.historySyncs[syncType]
-	wa.historySyncMu.Unlock()
-	return snapshot
+	s := &historySyncStats{startedAt: time.Now()}
+	wa.historySyncs[syncType] = s
+	return s, true
 }
-
-func (wa *WAManager) historySyncTraceContext(syncType string) context.Context {
-	if !traceEnabled {
-		return context.Background()
-	}
-	wa.historySyncMu.Lock()
-	stats := wa.historySyncs[syncType]
-	if stats == nil {
-		stats = &historySyncStats{startedAt: time.Now(), traceID: newTraceID()}
-		wa.historySyncs[syncType] = stats
-	}
-	id := stats.traceID
-	wa.historySyncMu.Unlock()
-	return context.WithValue(context.Background(), traceIDKey{}, id)
-}
-
-func (wa *WAManager) finishHistorySyncChunk(data *waHistorySync.HistorySync, chunk historySyncStats) {
+func (wa *WAManager) finishHistorySyncChunk(data *waHistorySync.HistorySync, c historySyncStats) {
 	syncType := data.GetSyncType().String()
 	wa.historySyncMu.Lock()
-	stats := wa.historySyncs[syncType]
-	if stats == nil {
-		stats = &historySyncStats{startedAt: time.Now()}
-		if traceEnabled {
-			stats.traceID = newTraceID()
-		}
-		wa.historySyncs[syncType] = stats
-	}
-	stats.chunks++
-	if progress := data.GetProgress(); progress > stats.progress {
-		stats.progress = progress
-	}
-	stats.conversationsSeen += chunk.conversationsSeen
-	stats.conversationsStored += chunk.conversationsStored
-	stats.conversationsSkipped += chunk.conversationsSkipped
-	stats.messagesSeen += chunk.messagesSeen
-	stats.messagesStored += chunk.messagesStored
-	stats.messagesSkipped += chunk.messagesSkipped
-	stats.pushnamesStored += chunk.pushnamesStored
-	stats.pushnamesSeen += chunk.pushnamesSeen
-	stats.jidMappingsStored += chunk.jidMappingsStored
-	stats.jidMappingsSeen += chunk.jidMappingsSeen
-	stats.jidMappingsSkipped += chunk.jidMappingsSkipped
-
+	s, _ := wa.getHistorySyncLocked(syncType)
+	s.chunks, s.progress = s.chunks+1, max(s.progress, data.GetProgress())
+	s.conversationsSeen, s.conversationsStored, s.conversationsSkipped = s.conversationsSeen+c.conversationsSeen, s.conversationsStored+c.conversationsStored, s.conversationsSkipped+c.conversationsSkipped
+	s.messagesSeen, s.messagesStored, s.messagesSkipped = s.messagesSeen+c.messagesSeen, s.messagesStored+c.messagesStored, s.messagesSkipped+c.messagesSkipped
+	s.pushnamesStored, s.pushnamesSeen = s.pushnamesStored+c.pushnamesStored, s.pushnamesSeen+c.pushnamesSeen
+	s.jidMappingsStored, s.jidMappingsSeen, s.jidMappingsSkipped = s.jidMappingsStored+c.jidMappingsStored, s.jidMappingsSeen+c.jidMappingsSeen, s.jidMappingsSkipped+c.jidMappingsSkipped
 	if data.GetProgress() < 100 {
 		wa.historySyncMu.Unlock()
 		return
 	}
-	done := *stats
+	done := *s
 	delete(wa.historySyncs, syncType)
 	wa.historySyncMu.Unlock()
 	realtimeHub.EndHistorySync(syncType)
-
 	elapsed := time.Since(done.startedAt)
 	syncLog.Printf("[wa] history sync completed type=%s chunks=%d progress=%d conversations=%d stored=%d skipped=%d messages=%d stored=%d skipped=%d pushnames=%d/%d jidMappings=%d/%d skipped=%d duration=%s avg_msg_per_sec=%.2f",
-		syncType, done.chunks, done.progress,
-		done.conversationsSeen, done.conversationsStored, done.conversationsSkipped,
-		done.messagesSeen, done.messagesStored, done.messagesSkipped,
-		done.pushnamesStored, done.pushnamesSeen,
-		done.jidMappingsStored, done.jidMappingsSeen, done.jidMappingsSkipped,
-		elapsed.Round(time.Millisecond), float64(done.messagesSeen)/max(elapsed.Seconds(), 1e-9))
+		syncType, done.chunks, done.progress, done.conversationsSeen, done.conversationsStored, done.conversationsSkipped,
+		done.messagesSeen, done.messagesStored, done.messagesSkipped, done.pushnamesStored, done.pushnamesSeen,
+		done.jidMappingsStored, done.jidMappingsSeen, done.jidMappingsSkipped, elapsed.Round(time.Millisecond), float64(done.messagesSeen)/max(elapsed.Seconds(), 1e-9))
+}
+
+func (wa *WAManager) processHistoryChunk(data *waHistorySync.HistorySync, syncTiming bool, queue *historyQueue) {
+	syncType := data.GetSyncType().String()
+	wa.historySyncMu.Lock()
+	st, created := wa.getHistorySyncLocked(syncType)
+	if created {
+		realtimeHub.BeginHistorySync(syncType)
+	}
+	base, ctx := *st, context.Background()
+	wa.historySyncMu.Unlock()
+	meter := syncMeter{notify: func(state string, m SyncMetrics) {
+		progress := int(base.progress)
+		if state == "chunk_completed" {
+			progress = max(progress, int(data.GetProgress()))
+		}
+		m.Processed, m.ElapsedSeconds = m.Processed+base.messagesSeen, int(time.Since(base.startedAt).Seconds())
+		realtimeHub.Publish(RealtimeEvent{Type: "sync", SyncType: syncType, Progress: &progress, Metrics: &m})
+	}}
+	meter.begin(fmt.Sprintf("history type=%s chunk=%d", data.GetSyncType(), data.GetChunkOrder()), queue, data.GetProgress())
+	started := time.Now()
+	var parseTime, persistTime time.Duration
+	if os.Getenv("WATAURI_DUMP_HISTORY_SYNC") == "1" {
+		dir := cmp.Or(os.Getenv("WATAURI_HISTORY_SYNC_DUMP_DIR"), "history-sync-dumps")
+		if payload, err := (protojson.MarshalOptions{Multiline: true, Indent: "  "}).Marshal(data); err == nil && os.MkdirAll(dir, 0o700) == nil {
+			_ = os.WriteFile(filepath.Join(dir, fmt.Sprintf("history-sync-%s-%s-chunk-%d.json", time.Now().UTC().Format("20060102T150405.000000000Z"), data.GetSyncType(), data.GetChunkOrder())), payload, 0o600)
+		}
+	}
+	if settings := data.GetGlobalSettings(); settings != nil && settings.AutoUnarchiveChats != nil && wa.store != nil {
+		_ = wa.store.setAutoUnarchive(settings.GetAutoUnarchiveChats(), 0)
+	}
+	stats := historySyncStats{conversationsSeen: len(data.GetConversations()), pushnamesSeen: len(data.GetPushnames()), jidMappingsSeen: len(data.GetPhoneNumberToLidMappings())}
+	for _, push := range data.GetPushnames() {
+		if jid := push.GetID(); jid != "" && wa.writeHistoryMetadata(func() error { return wa.store.UpsertContact(User{ID: jid, PushName: push.GetPushname()}) }) == nil {
+			stats.pushnamesStored++
+		}
+	}
+	for _, m := range data.GetPhoneNumberToLidMappings() {
+		if lid, pn, ok := normalizedParticipantMapping(m.GetLidJID(), m.GetPnJID()); !ok || wa.writeHistoryMetadata(func() error { return wa.store.UpsertJIDMapping(lid, pn) }) != nil {
+			stats.jidMappingsSkipped++
+		} else {
+			stats.jidMappingsStored++
+		}
+	}
+	for _, conv := range data.GetConversations() {
+		chatJID, err := types.ParseJID(conv.GetID())
+		if err != nil {
+			stats.conversationsSkipped++
+			continue
+		}
+		canonical := chatJID.String()
+		if chatJID.Server != types.GroupServer {
+			if canonical, err = wa.store.CanonicalDirectChatJID(canonical); err != nil {
+				stats.conversationsSkipped++
+				continue
+			}
+		}
+		chat := Chat{
+			ID: canonical, UnreadCount: int(conv.GetUnreadCount()), UnreadCountSet: conv.UnreadCount != nil,
+			IsGroup: chatJID.Server == types.GroupServer, IsPinned: conv.GetPinned() != 0,
+			PinChangedAt: int64(conv.GetPinned()), IsArchived: conv.GetArchived(), IsArchivedSet: conv.Archived != nil,
+		}
+		if chat.IsGroup && conv.IsParentGroup != nil {
+			chat.IsCommunity, chat.IsCommunitySet = conv.GetIsParentGroup(), true
+		}
+		if name := cmp.Or(conv.GetName(), conv.GetDisplayName()); name != "" {
+			chat.Name = &name
+		}
+		if wa.writeHistoryMetadata(func() error { return wa.store.UpsertChat(chat) }) != nil {
+			stats.conversationsSkipped++
+			continue
+		}
+		if chat.IsGroup {
+			wa.historyWrites.acquire(false, false)
+			wa.persistHistoryParticipants(conv)
+			wa.historyWrites.release()
+			_ = wa.writeHistoryMetadata(func() error {
+				return wa.store.UpsertGroupMetadata(canonical, groupMetadataUpdateFromHistoryConversation(conv))
+			})
+		}
+		stats.conversationsStored++
+		history := slices.Clone(conv.GetMessages())
+		slices.SortFunc(history, func(a, b *waHistorySync.HistorySyncMsg) int {
+			l, r := a.GetMessage(), b.GetMessage()
+			return cmp.Or(cmp.Compare(r.GetMessageTimestamp(), l.GetMessageTimestamp()), strings.Compare(r.GetKey().GetID(), l.GetKey().GetID()))
+		})
+		for start := 0; start < len(history); start += historyBatchMessages {
+			end := min(start+historyBatchMessages, len(history))
+			phase := time.Now()
+			msgs, pushNames := make([]Message, 0, end-start), make(map[string]string)
+			var reactions []reactionUpdate
+			for _, hmsg := range history[start:end] {
+				stats.messagesSeen++
+				info := hmsg.GetMessage()
+				reactions = append(reactions, historyReactions(chatJID, info)...)
+				if info.GetPinInChat() != nil {
+					_ = wa.store.historyPin(canonical, info)
+				}
+				if st := info.GetMessageStubType(); st == waWeb.WebMessageInfo_REVOKE || st == waWeb.WebMessageInfo_ADMIN_REVOKE {
+					if wa.store.changeMessage(canonical, messageChange{Kind: "revoke", ID: info.GetKey().GetID(), At: int64(info.GetMessageTimestamp()) * 1000}) == nil && info.GetMessageTimestamp() > 0 {
+						key, status := info.GetKey(), "received"
+						sender := cmp.Or(key.GetParticipant(), info.GetParticipant())
+						if key.GetFromMe() {
+							status = "sent"
+						} else if sender == "" {
+							sender = chatJID.String()
+						}
+						msgs = append(msgs, Message{ID: key.GetID(), ChatJID: canonical, SenderID: sender, IsFromMe: key.GetFromMe(), Timestamp: time.Unix(int64(info.GetMessageTimestamp()), 0).Format(time.RFC3339), Status: status})
+					}
+					continue
+				}
+				evt, err := wa.client.ParseWebMessage(chatJID, info)
+				if err != nil || evt == nil {
+					stats.messagesSkipped++
+					continue
+				}
+				if handled, _ := wa.applySpecialEvent(ctx, canonical, evt, &reactions, false); handled {
+					continue
+				}
+				msg, ok := messageFromEvent(evt)
+				if !ok {
+					stats.messagesSkipped++
+					continue
+				}
+				msg.ChatJID = canonical
+				msgs = append(msgs, msg)
+				if evt.Info.PushName != "" && evt.Info.Sender.User != "" && evt.Info.Sender.Server != "" {
+					pushNames[evt.Info.Sender.String()] = evt.Info.PushName
+				}
+			}
+			batchParse := time.Since(phase)
+			parseTime, phase = parseTime+batchParse, time.Now()
+			wa.historyWrites.acquire(false, false)
+			inserted, err := wa.store.InsertHistoryMessagesContext(ctx, msgs, pushNames)
+			_ = wa.store.applyReactions(ctx, canonical, reactions)
+			wa.historyWrites.release()
+			batchPersist := time.Since(phase)
+			persistTime += batchPersist
+			if err != nil {
+				inserted = 0
+			}
+			stats.messagesStored, stats.messagesSkipped = stats.messagesStored+inserted, stats.messagesSkipped+len(msgs)-inserted
+			meter.add(end-start, inserted, batchParse, batchPersist)
+		}
+	}
+	if syncTiming {
+		total := time.Since(started)
+		log.Printf("[wa] history sync timing type=%s chunk=%d total=%v parse=%v persist=%v other=%v", data.GetSyncType(), data.GetChunkOrder(), total, parseTime, persistTime, total-parseTime-persistTime)
+	}
+	go wa.SyncContacts(ctx)
+	meter.end("chunk_completed")
+	wa.finishHistorySyncChunk(data, stats)
+	if stats.messagesStored > 0 || stats.conversationsStored > 0 {
+		realtimeHub.Publish(RealtimeEvent{Type: "resync"})
+	} else if stats.pushnamesStored > 0 || stats.jidMappingsStored > 0 {
+		realtimeHub.Publish(RealtimeEvent{Type: "chat"})
+	}
+}
+
+// --- Live Message & Receipt Events ---
+
+func (wa *WAManager) applySpecialEvent(ctx context.Context, chat string, evt *events.Message, reactions *[]reactionUpdate, publishPin bool) (bool, error) {
+	if c, ok := eventChange(evt); ok {
+		return true, wa.store.changeMessage(chat, c)
+	}
+	if evt.Message.GetReactionMessage() != nil {
+		if reactions != nil {
+			*reactions = append(*reactions, eventReaction(evt))
+			return true, nil
+		}
+		c, err := wa.store.CanonicalDirectChatJID(chat)
+		if err == nil {
+			err = wa.store.applyReactions(ctx, c, []reactionUpdate{eventReaction(evt)})
+		}
+		return true, err
+	}
+	if evt.Message.GetPinInChatMessage() != nil {
+		c, err := chat, error(nil)
+		if publishPin {
+			c, err = wa.store.CanonicalDirectChatJID(evt.Info.Chat.String())
+		}
+		if err == nil {
+			err = wa.store.applyPin(c, evt.Message, evt.Info.Timestamp)
+		}
+		if err == nil && publishPin {
+			realtimeHub.Publish(RealtimeEvent{Type: "chat", ChatID: c})
+		}
+		return true, err
+	}
+	return false, nil
+}
+
+func (wa *WAManager) handleReceipt(ctx context.Context, v *events.Receipt) {
+	ids, status := v.MessageIDs, "delivered"
+	if v.Type == "read" {
+		status = "read"
+	}
+	if v.Type != "read-self" {
+		if ids = wa.outgoing.captureReceipts(ids, status); len(ids) == 0 {
+			return
+		}
+	}
+	chatJID := v.Chat.String()
+	if canonical, err := wa.store.CanonicalDirectChatJID(chatJID); err == nil {
+		chatJID = canonical
+	}
+	var err error
+	if v.Type == "read-self" {
+		_, err = wa.store.MarkChatRead(chatJID, ids)
+	} else {
+		err = wa.store.UpdateMessageStatusContext(ctx, ids, status)
+	}
+	if err == nil {
+		realtimeHub.Publish(RealtimeEvent{Type: "receipt", ChatID: chatJID, MessageIDs: ids})
+		if v.Type == "read-self" {
+			realtimeHub.Publish(RealtimeEvent{Type: "chat", ChatID: chatJID})
+		}
+	}
 }
 
 func (wa *WAManager) handleCurrentMessage(ctx context.Context, v *events.Message, syncTiming bool, started time.Time) bool {
 	waiting := time.Now()
-	wa.historyWrites.lockCurrent()
-	defer wa.historyWrites.unlock()
+	wa.historyWrites.acquire(true, false)
+	defer wa.historyWrites.release()
 	logSlowSyncWait("incoming_admission", time.Since(waiting))
-	// insertMessageLocked creates the chat in the same transaction as the message.
 	ok, inserted := wa.storeMessageEventContext(ctx, v, "live")
 	if ok && syncTiming {
 		log.Printf("[wa] message sync timing timestamp=%s handler=%v", v.Info.Timestamp.UTC().Format(time.RFC3339), time.Since(started))
 	}
 	return inserted
 }
-
-func dumpHistorySync(data *waHistorySync.HistorySync) {
-	if data == nil || os.Getenv("WATAURI_DUMP_HISTORY_SYNC") != "1" {
-		return
-	}
-
-	dir := os.Getenv("WATAURI_HISTORY_SYNC_DUMP_DIR")
-	if dir == "" {
-		dir = "history-sync-dumps"
-	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		log.Printf("[wa] failed to create history sync dump dir %s: %v", dir, err)
-		return
-	}
-
-	timestamp := time.Now().UTC().Format("20060102T150405.000000000Z")
-	filename := fmt.Sprintf(
-		"history-sync-%s-%s-chunk-%d.json",
-		timestamp,
-		data.GetSyncType().String(),
-		data.GetChunkOrder(),
-	)
-	path := filepath.Join(dir, filename)
-
-	payload, err := protojson.MarshalOptions{
-		Multiline:       true,
-		Indent:          "  ",
-		EmitUnpopulated: false,
-	}.Marshal(data)
-	if err != nil {
-		log.Printf("[wa] failed to marshal history sync dump: %v", err)
-		return
-	}
-
-	if err := os.WriteFile(path, payload, 0o600); err != nil {
-		log.Printf("[wa] failed to write history sync dump %s: %v", path, err)
-		return
-	}
-	log.Printf("[wa] wrote history sync dump: %s", path)
-}
-
-// storeMessageEvent reports whether the event was handled, including duplicates.
-func (wa *WAManager) storeMessageEvent(evt *events.Message, source string) bool {
-	ok, _ := wa.storeMessageEventContext(context.Background(), evt, source)
-	return ok
-}
-
 func (wa *WAManager) storeMessageEventContext(ctx context.Context, evt *events.Message, source string) (bool, bool) {
 	if evt == nil {
 		return false, false
 	}
-	if c, ok := eventChange(evt); ok {
-		err := wa.store.changeMessage(evt.Info.Chat.ToNonAD().String(), c)
-		if err != nil {
-			log.Print(err)
-		}
+	if handled, err := wa.applySpecialEvent(ctx, evt.Info.Chat.ToNonAD().String(), evt, nil, true); handled {
 		return err == nil, false
 	}
-	if evt.Message.GetReactionMessage() != nil {
-		chat, err := wa.store.CanonicalDirectChatJID(evt.Info.Chat.ToNonAD().String())
-		if err == nil {
-			err = wa.store.applyReactions(ctx, chat, []reactionUpdate{eventReaction(evt)})
-		}
-		if err != nil {
-			log.Printf("[wa] reaction: %v", err)
-			return false, false
-		}
-		return true, false
-	}
-	if evt.Message.GetPinInChatMessage() != nil {
-		chat, err := wa.store.CanonicalDirectChatJID(evt.Info.Chat.String())
-		if err == nil {
-			err = wa.store.applyPin(chat, evt.Message, evt.Info.Timestamp)
-		}
-		if err != nil {
-			log.Print(err)
-			return false, false
-		}
-		publishRealtime(RealtimeEvent{Type: "chat", ChatID: chat})
-		return true, false
-	}
-	ourMsg, ok := messageFromEvent(evt)
+	msg, ok := messageFromEvent(evt)
 	if !ok {
-		log.Printf("[wa] Skipping message %s: empty text, no media (reaction/receipt)", evt.Info.ID)
 		return false, false
 	}
-	ctx, finish := traceStart(ctx, "whatsapp.persist_message", map[string]any{"source": source, "text_bytes": len(ourMsg.Text), "media_type": ourMsg.MediaType, "from_me": ourMsg.IsFromMe})
-	defer func() { finish(nil) }()
-	log.Printf("[wa] Event: message source=%s has_text=%v media=%s isFromMe=%v", source, ourMsg.Text != "", ourMsg.MediaType, ourMsg.IsFromMe)
-
 	if evt.Info.Chat.Server != types.GroupServer {
-		canonicalChatJID, err := wa.store.CanonicalDirectChatJID(ourMsg.ChatJID)
-		if err != nil {
-			log.Printf("[wa] Failed to canonicalize message chat %s: %v", ourMsg.ChatJID, err)
+		var err error
+		if msg.ChatJID, err = wa.store.CanonicalDirectChatJID(msg.ChatJID); err != nil {
 			return false, false
 		}
-		ourMsg.ChatJID = canonicalChatJID
 	}
-	if source == "history" && evt.Info.PushName != "" && evt.Info.Sender.User != "" && evt.Info.Sender.Server != "" {
-		if err := wa.store.UpsertContact(User{ID: evt.Info.Sender.String(), PushName: evt.Info.PushName}); err != nil {
-			log.Printf("[wa] failed to upsert history message pushname %s: %v", evt.Info.Sender, err)
-		}
-	}
-	inserted, err := wa.store.insertMessageContext(ctx, ourMsg, source == "live")
+	inserted, err := wa.store.insertMessageContext(ctx, msg, source == "live")
 	if err != nil {
-		log.Printf("[wa] Failed to store message %s: %v", evt.Info.ID, err)
 		return false, false
 	}
 	if source == "live" && inserted {
-		publishRealtime(RealtimeEvent{Type: "message", ChatID: ourMsg.ChatJID, MessageIDs: []string{ourMsg.ID}, Incoming: !ourMsg.IsFromMe && ourMsg.ChatJID != types.StatusBroadcastJID.String()})
+		realtimeHub.Publish(RealtimeEvent{Type: "message", ChatID: msg.ChatJID, MessageIDs: []string{msg.ID}, Incoming: !msg.IsFromMe && msg.ChatJID != types.StatusBroadcastJID.String()})
 	}
 	return true, inserted
 }
-
 func messageFromEvent(evt *events.Message) (Message, bool) {
 	if evt == nil || evt.Message == nil {
 		return Message{}, false
 	}
-	text := evt.Message.GetConversation()
-
-	if text == "" {
-		if ext := evt.Message.GetExtendedTextMessage(); ext != nil {
-			text = ext.GetText()
-		}
-	}
+	text := messageText(evt.Message)
 	mediaType, caption, name, payload := attachmentFromMessage(evt.Message, !evt.IsViewOnce && !evt.IsEphemeral)
 	if text == "" && !evt.IsViewOnce {
 		text = caption
@@ -517,63 +722,43 @@ func messageFromEvent(evt *events.Message) (Message, bool) {
 	if text == "" && mediaType == "" {
 		return Message{}, false
 	}
-
 	status := "received"
-
 	if evt.Info.IsFromMe {
 		status = "sent"
 	}
-	chatJID := evt.Info.Chat.String()
-	ourMsg := Message{
-		ID:             evt.Info.ID,
-		ChatJID:        chatJID,
-		SenderID:       evt.Info.Sender.String(),
-		Text:           text,
-		Timestamp:      evt.Info.Timestamp.Format(time.RFC3339),
-		Status:         status,
-		MediaType:      mediaType,
-		AttachmentName: name,
-		MediaPayload:   payload,
-		IsFromMe:       evt.Info.IsFromMe,
-		Quote:          extractQuote(evt.Message),
-		MentionedJIDs:  extractMentionedJIDs(evt.Message),
-	}
-	return ourMsg, true
+	return Message{
+		ID: evt.Info.ID, ChatJID: evt.Info.Chat.String(), SenderID: evt.Info.Sender.String(),
+		Text: text, Timestamp: evt.Info.Timestamp.Format(time.RFC3339), Status: status,
+		MediaType: mediaType, AttachmentName: name, MediaPayload: payload, IsFromMe: evt.Info.IsFromMe,
+		Quote: extractQuote(evt.Message), MentionedJIDs: extractMentionedJIDs(evt.Message),
+	}, true
 }
 
-// extractMentionedJIDs reads the ContextInfo directly attached to a message
-// payload. It deliberately does not walk into quoted messages, whose mentions
-// belong to the quoted message rather than the current one.
 func extractMentionedJIDs(message *waE2E.Message) []string {
-	mentionedJIDs := []string{}
+	out := []string{}
 	if message == nil {
-		return mentionedJIDs
+		return out
 	}
-
-	messageReflect := message.ProtoReflect()
-	fields := messageReflect.Descriptor().Fields()
-	for i := 0; i < fields.Len(); i++ {
-		field := fields.Get(i)
-		if field.Kind() != protoreflect.MessageKind || field.IsList() || !messageReflect.Has(field) {
-			continue
+	message.ProtoReflect().Range(func(f protoreflect.FieldDescriptor, v protoreflect.Value) bool {
+		if f.Kind() != protoreflect.MessageKind || f.IsList() {
+			return true
 		}
-		payload := messageReflect.Get(field).Message()
-		contextField := payload.Descriptor().Fields().ByName("contextInfo")
-		if contextField == nil || !payload.Has(contextField) {
-			continue
+		p := v.Message()
+		if cf := p.Descriptor().Fields().ByName("contextInfo"); cf != nil && p.Has(cf) {
+			ci := p.Get(cf).Message()
+			if mf := ci.Descriptor().Fields().ByName("mentionedJID"); mf != nil && ci.Has(mf) {
+				list := ci.Get(mf).List()
+				for i := range list.Len() {
+					out = append(out, list.Get(i).String())
+				}
+			}
 		}
-		contextInfo := payload.Get(contextField).Message()
-		mentionField := contextInfo.Descriptor().Fields().ByName("mentionedJID")
-		if mentionField == nil || !contextInfo.Has(mentionField) {
-			continue
-		}
-		mentions := contextInfo.Get(mentionField).List()
-		for j := 0; j < mentions.Len(); j++ {
-			mentionedJIDs = append(mentionedJIDs, mentions.Get(j).String())
-		}
-	}
-	return mentionedJIDs
+		return true
+	})
+	return out
 }
+
+// --- Pairing, Auth & Connection Lifecycle ---
 
 func (wa *WAManager) StartPairing() {
 	wa.mu.Lock()
@@ -581,117 +766,87 @@ func (wa *WAManager) StartPairing() {
 		wa.mu.Unlock()
 		return
 	}
-	wa.status = "connecting"
-	wa.authError = ""
-	wa.qrCode = ""
-	wa.pairingAttempt++
+	wa.status, wa.authError, wa.qrCode, wa.pairingAttempt = "connecting", "", "", wa.pairingAttempt+1
 	attempt := wa.pairingAttempt
 	wa.mu.Unlock()
 	go wa.runPairingAttempt(attempt)
-}
-
-func (wa *WAManager) runPairingAttempt(attempt uint64) {
-	getQRChannel := wa.getQRChannel
-	connect := wa.connectForPairing
-	if getQRChannel == nil {
-		if wa.client == nil {
-			wa.failPairingAttempt(attempt, "WhatsApp client is unavailable")
-			return
-		}
-		getQRChannel = wa.client.GetQRChannel
-	}
-	if connect == nil {
-		if wa.client == nil {
-			wa.failPairingAttempt(attempt, "WhatsApp client is unavailable")
-			return
-		}
-		connect = wa.connect
-	}
-
-	ch, err := getQRChannel(context.Background())
-	if err != nil {
-		wa.failPairingAttempt(attempt, fmt.Sprintf("GetQRChannel failed: %v", err))
-		return
-	}
-
-	qrTimeout := wa.pairingQRTimeout
-	if qrTimeout <= 0 {
-		qrTimeout = pairingQRTimeout
-	}
-	timer := time.NewTimer(qrTimeout)
-	defer timer.Stop()
-	timeout := timer.C
-	connectResult := make(chan error, 1)
-	go func() {
-		connectResult <- connect()
-	}()
-	gotQR := false
-	for {
-		select {
-		case err := <-connectResult:
-			connectResult = nil
-			if err != nil {
-				wa.failPairingAttempt(attempt, fmt.Sprintf("Connect failed: %v", err))
-				return
-			}
-		case item, ok := <-ch:
-			if !ok {
-				wa.failPairingAttempt(attempt, "QR channel closed before pairing succeeded")
-				return
-			}
-			switch item.Event {
-			case whatsmeow.QRChannelEventCode:
-				png, err := qrcode.Encode(item.Code, qrcode.Medium, 256)
-				if err != nil {
-					wa.failPairingAttempt(attempt, fmt.Sprintf("QR encoding failed: %v", err))
-					return
-				}
-				dataURL := "data:image/png;base64," + base64.StdEncoding.EncodeToString(png)
-				wa.mu.Lock()
-				if wa.pairingAttempt == attempt && wa.status == "connecting" {
-					wa.qrCode = dataURL
-				}
-				wa.mu.Unlock()
-				if !gotQR {
-					gotQR = true
-					timer.Stop()
-					timeout = nil
-				}
-			case "success":
-				// PairSuccess binds the cache and clears the QR.
-				return
-			case "timeout":
-				wa.failPairingAttempt(attempt, "QR code expired before pairing succeeded")
-				return
-			case "err-scanned-without-multidevice":
-				// whatsmeow emits this warning without closing the QR channel;
-				// preserve the existing behavior and continue waiting for pairing.
-				log.Println("[wa] Phone doesn't have multi-device enabled")
-			default:
-				if item.Event == whatsmeow.QRChannelEventError {
-					wa.failPairingAttempt(attempt, fmt.Sprintf("pairing error: %v", item.Error))
-				} else {
-					wa.failPairingAttempt(attempt, fmt.Sprintf("pairing ended with event %q", item.Event))
-				}
-				return
-			}
-		case <-timeout:
-			if !gotQR {
-				wa.failPairingAttempt(attempt, "no QR code received before timeout")
-				return
-			}
-		}
-	}
 }
 
 func (wa *WAManager) failPairingAttempt(attempt uint64, reason string) {
 	log.Printf("[wa] Pairing attempt %d failed: %s", attempt, reason)
 	wa.mu.Lock()
 	if wa.pairingAttempt == attempt && wa.status == "connecting" {
-		wa.status = "unauthenticated"
-		wa.qrCode = ""
+		wa.status, wa.qrCode = "unauthenticated", ""
 	}
 	wa.mu.Unlock()
+}
+
+func (wa *WAManager) runPairingAttempt(attempt uint64) {
+	fail := func(reason string) { wa.failPairingAttempt(attempt, reason) }
+	getQR, connect := wa.getQRChannel, wa.connectForPairing
+	if (getQR == nil || connect == nil) && wa.client == nil {
+		fail("WhatsApp client is unavailable")
+		return
+	}
+	if getQR == nil {
+		getQR = wa.client.GetQRChannel
+	}
+	if connect == nil {
+		connect = wa.connect
+	}
+	ch, err := getQR(context.Background())
+	if err != nil {
+		fail(fmt.Sprintf("GetQRChannel failed: %v", err))
+		return
+	}
+	timer := time.NewTimer(cmp.Or(wa.pairingQRTimeout, pairingQRTimeout))
+	defer timer.Stop()
+	timeout, connectResult, gotQR := timer.C, make(chan error, 1), false
+	go func() { connectResult <- connect() }()
+	for {
+		select {
+		case err := <-connectResult:
+			connectResult = nil
+			if err != nil {
+				fail(fmt.Sprintf("Connect failed: %v", err))
+				return
+			}
+		case item, ok := <-ch:
+			if !ok {
+				fail("QR channel closed before pairing succeeded")
+				return
+			}
+			switch item.Event {
+			case whatsmeow.QRChannelEventCode:
+				png, err := qrcode.Encode(item.Code, qrcode.Medium, 256)
+				if err != nil {
+					fail(fmt.Sprintf("QR encoding failed: %v", err))
+					return
+				}
+				wa.mu.Lock()
+				if wa.pairingAttempt == attempt && wa.status == "connecting" {
+					wa.qrCode = "data:image/png;base64," + base64.StdEncoding.EncodeToString(png)
+				}
+				wa.mu.Unlock()
+				if !gotQR {
+					gotQR, timeout = true, nil
+					timer.Stop()
+				}
+			case "success":
+				return
+			case "err-scanned-without-multidevice":
+				log.Println("[wa] Phone doesn't have multi-device enabled")
+			default:
+				fail(fmt.Sprintf("pairing ended: %s (%v)", item.Event, item.Error))
+				return
+			}
+		case <-timeout:
+			if !gotQR {
+				fail("no QR code received before timeout")
+				return
+			}
+		}
+	}
 }
 
 func (wa *WAManager) onConnected(ctx context.Context) {
@@ -700,25 +855,14 @@ func (wa *WAManager) onConnected(ctx context.Context) {
 		wa.mu.Unlock()
 		return
 	}
-	wa.status = "connected"
-	wa.authError = ""
-	wa.qrCode = ""
+	wa.status, wa.authError, wa.qrCode = "connected", "", ""
 	wa.mu.Unlock()
-
-	log.Println("[wa] Connected to WhatsApp")
-	publishRealtime(RealtimeEvent{Type: "resync"})
+	realtimeHub.Publish(RealtimeEvent{Type: "resync"})
 	go func() {
 		wa.SyncGroups(ctx)
 		wa.SyncContacts(ctx)
 		wa.restorePinsOnce.Do(func() { wa.restoreChatPins(ctx) })
 	}()
-}
-
-type authState struct {
-	Status string `json:"status"`
-	QR     string `json:"qr"`
-	Error  string `json:"error"`
-	Paired bool   `json:"paired"`
 }
 
 func (wa *WAManager) authSnapshot() authState {
@@ -733,213 +877,108 @@ func (wa *WAManager) bindCache(account string, legacySession bool) {
 	if !legacySession && wa.status != "connecting" {
 		return
 	}
-	err := wa.store.bindAccount(account, legacySession)
 	wa.qrCode = ""
-	if err != nil {
-		log.Printf("[wa] Cache ownership verification failed: %v", err)
-		wa.paired = false
-		wa.status = "cache_unavailable"
-		wa.authError = "This data directory contains a cache that cannot be verified for this account."
+	if err := wa.store.bindAccount(account, legacySession); err != nil {
+		wa.paired, wa.status, wa.authError = false, "cache_unavailable", "This data directory contains a cache that cannot be verified for this account."
 		return
 	}
-	wa.paired = true
-	wa.status = "reconnecting"
-	wa.authError = ""
+	wa.paired, wa.status, wa.authError = true, "reconnecting", ""
 }
 
-var fetchWAVersionOnce sync.Once
-
 func (wa *WAManager) connect() error {
-	fetchWAVersionOnce.Do(func() {
+	fetchWAVersion.Do(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), latestWAVersionTimeout)
 		defer cancel()
-		version, err := whatsmeow.GetLatestVersion(ctx, nil)
-		if err != nil {
-			log.Printf("[wa] GetLatestVersion failed, using built-in version: %v", err)
-			return
+		if v, err := whatsmeow.GetLatestVersion(ctx, nil); err == nil {
+			wastore.SetWAVersion(*v)
 		}
-		wastore.SetWAVersion(*version)
 	})
-	status := wa.GetStatus()
-	if status != "reconnecting" && status != "connecting" {
+	if status := wa.GetStatus(); status != "reconnecting" && status != "connecting" {
 		return context.Canceled
 	}
 	return wa.client.Connect()
 }
 
-func (wa *WAManager) GetStatus() string {
-	wa.mu.RLock()
-	defer wa.mu.RUnlock()
-	return wa.status
+func (wa *WAManager) GetStatus() string { wa.mu.RLock(); defer wa.mu.RUnlock(); return wa.status }
+func (wa *WAManager) endSession() {
+	wa.mu.Lock()
+	defer wa.mu.Unlock()
+	wa.paired, wa.authError, wa.status, wa.qrCode, wa.pairingAttempt = false, relinkError, "session_ended", "", wa.pairingAttempt+1
 }
 
-func (wa *WAManager) GetQR() string {
-	wa.mu.RLock()
-	defer wa.mu.RUnlock()
-	return wa.qrCode
-}
-
-func (wa *WAManager) GetProfile() Profile {
-	wa.mu.RLock()
-	defer wa.mu.RUnlock()
-	if wa.client == nil || wa.client.Store == nil {
-		return Profile{}
-	}
-	profile := Profile{PushName: wa.client.Store.PushName}
-	if wa.client.Store.ID != nil {
-		profile.ID = wa.client.Store.ID.String()
-	}
-	return profile
-}
+// --- Contacts, Groups, Rosters & Background Sync ---
 
 func (wa *WAManager) SyncContacts(ctx context.Context) {
-	ctx, finish := traceStart(ctx, "whatsapp.sync_contacts", nil)
-	defer func() { finish(nil) }()
-	start := time.Now()
 	wa.mu.RLock()
-	client := wa.client
-	store := wa.store
+	client, s := wa.client, wa.store
 	wa.mu.RUnlock()
-
-	if client == nil || client.Store == nil || store == nil {
-		log.Println("[wa] Skipping contact sync: client or store is nil")
+	if client == nil || client.Store == nil || s == nil {
 		return
 	}
 	contacts, err := client.Store.Contacts.GetAllContacts(ctx)
 	if err != nil {
-		log.Printf("[wa] Failed to load contacts from whatsmeow store : %v", err)
 		return
 	}
 	stored := 0
-	skipped := 0
-
 	for jid, info := range contacts {
-		name := info.FullName
-		if name == "" {
-			name = info.FirstName
+		if s.UpsertContact(User{ID: jid.String(), Name: cmp.Or(info.FullName, info.FirstName, info.BusinessName), PushName: info.PushName}) == nil {
+			stored++
 		}
-		if name == "" {
-			name = info.BusinessName
-		}
-		if err := store.UpsertContact(User{
-			ID:       jid.String(),
-			Name:     name,
-			PushName: info.PushName,
-		}); err != nil {
-			log.Printf("[wa] Failed to upsert synced contact %s: %v", jid, err)
-			skipped++
-			continue
-
-		}
-		stored++
 	}
-	log.Printf("[wa] Contact sync complete: stored = %d, skipped = %d, total = %d (%v)", stored, skipped, len(contacts), time.Since(start))
 	wa.backfillMissingAvatars(ctx)
 	if stored > 0 {
-		publishRealtime(RealtimeEvent{Type: "chat"})
+		realtimeHub.Publish(RealtimeEvent{Type: "chat"})
 	}
-}
-
-func groupParticipantRank(participant types.GroupParticipant) int {
-	if participant.IsSuperAdmin {
-		return 2
-	}
-	if participant.IsAdmin {
-		return 1
-	}
-	return 0
-}
-
-func groupParticipantJID(participant types.GroupParticipant) types.JID {
-	for _, candidate := range []types.JID{participant.PhoneNumber, participant.JID, participant.LID} {
-		if normalized, err := normalizeParticipantJID(candidate.String()); err == nil {
-			jid, _ := types.ParseJID(normalized)
-			return jid
-		}
-	}
-	return types.JID{}
 }
 
 func (wa *WAManager) SyncGroups(ctx context.Context) {
-	ctx, finish := traceStart(ctx, "whatsapp.sync_groups", nil)
-	defer func() { finish(nil) }()
 	wa.mu.RLock()
-	client := wa.client
-	store := wa.store
+	client, s := wa.client, wa.store
 	wa.mu.RUnlock()
-	if client == nil || store == nil {
-		log.Println("[wa] Skipping group sync: client or store is nil")
+	if client == nil || s == nil {
 		return
 	}
-	// A response already in flight must not undo a departure processed while
-	// waiting for the network. Use a durable logical revision, not wall time.
-	snapshotRevision, err := store.participantRevision()
+	snapRev, err := s.participantRevision()
 	if err != nil {
-		log.Printf("[wa] Failed to read participant revision: %v", err)
 		return
 	}
 	started := time.Now()
 	groups, err := client.GetJoinedGroups(ctx)
-	fetched := time.Now()
-	var stats rosterStats
 	if err != nil {
-		log.Printf("[wa] Failed to load joined groups: %v", err)
 		return
 	}
-	groupsStored := 0
-	participantsStored := 0
-	groupsSkipped := 0
-	lastReport := fetched
+	fetched, lastReport := time.Now(), time.Now()
+	var stats rosterStats
+	var stored, participants, skipped int
 	report := func(state string) {
 		syncLog.Printf("[sync] groups %s groups=%d total=%d skipped=%d participants=%d unchanged=%d failed_members=%d batches=%d elapsed=%s fetch=%s write_wait=%s max_write_wait=%s",
-			state, groupsStored, len(groups), groupsSkipped, participantsStored, stats.unchanged, stats.failed, stats.batches,
-			time.Since(started).Round(time.Millisecond), fetched.Sub(started).Round(time.Millisecond),
-			stats.wait.Round(time.Millisecond), stats.maxWait.Round(time.Millisecond))
+			state, stored, len(groups), skipped, participants, stats.unchanged, stats.failed, stats.batches,
+			time.Since(started).Round(time.Millisecond), fetched.Sub(started).Round(time.Millisecond), stats.wait.Round(time.Millisecond), stats.maxWait.Round(time.Millisecond))
 	}
-
-	for _, group := range groups {
+	for _, g := range groups {
 		if time.Since(lastReport) >= 5*time.Second {
 			report("running")
 			lastReport = time.Now()
 		}
-		if group == nil || group.JID.User == "" || group.JID.Server == "" {
-			groupsSkipped++
+		if g == nil || g.JID.User == "" || g.JID.Server == "" {
+			skipped++
 			continue
 		}
-		storedParticipants, err := wa.persistGroupSnapshot(*group, &snapshotRevision, &stats)
-		participantsStored += storedParticipants
-		if err != nil {
-			log.Printf("[wa] failed to upsert synced group %s: %v", group.JID, err)
-			groupsSkipped++
-			continue
+		if n, err := wa.persistGroupSnapshot(*g, &snapRev, &stats); err != nil {
+			participants, skipped = participants+n, skipped+1
+		} else {
+			participants, stored = participants+n, stored+1
 		}
-		groupsStored++
 	}
-
 	report("completed")
 }
 
-func (wa *WAManager) persistGroupInfo(group types.GroupInfo) (int, error) {
-	// Unsolicited snapshots (JoinedGroup) have no request-start boundary and
-	// cannot safely clear a departure. Explicit live joins can still restore it.
-	return wa.persistGroupInfoAtRevision(group, nil)
-}
-
-func (wa *WAManager) persistGroupInfoAtRevision(group types.GroupInfo, snapshotRevision *int64) (int, error) {
-	return wa.persistGroupSnapshot(group, snapshotRevision, &rosterStats{})
-}
-
-func (wa *WAManager) persistGroupSnapshot(group types.GroupInfo, snapshotRevision *int64, stats *rosterStats) (int, error) {
+func (wa *WAManager) persistGroupSnapshot(group types.GroupInfo, rev *int64, stats *rosterStats) (int, error) {
 	if group.JID.User == "" || group.JID.Server != types.GroupServer {
 		return 0, fmt.Errorf("invalid group JID %s", group.JID)
 	}
 	chatJID := group.JID.ToNonAD().String()
-	chat := Chat{
-		ID:             chatJID,
-		IsGroup:        true,
-		IsCommunity:    group.GroupParent.IsParent,
-		IsCommunitySet: true,
-	}
+	chat := Chat{ID: chatJID, IsGroup: true, IsCommunity: group.GroupParent.IsParent, IsCommunitySet: true}
 	if group.Name != "" {
 		chat.Name = &group.Name
 	}
@@ -949,15 +988,111 @@ func (wa *WAManager) persistGroupSnapshot(group types.GroupInfo, snapshotRevisio
 		}
 		return wa.store.UpsertGroupMetadata(chatJID, groupMetadataUpdateFromGroupInfo(group))
 	})
-	defer publishRealtime(RealtimeEvent{Type: "chat", ChatID: chatJID})
 	if err != nil {
 		return 0, err
 	}
-	// Reconnect already runs the bounded avatar backfill after SyncContacts.
-	if snapshotRevision == nil {
+	defer realtimeHub.Publish(RealtimeEvent{Type: "chat", ChatID: chatJID})
+	if rev == nil {
 		go wa.fetchMissingAvatar(context.Background(), group.JID.ToNonAD())
 	}
-	return wa.persistRoster(chatJID, group.Participants, snapshotRevision, stats)
+	return wa.persistRoster(chatJID, group.Participants, rev, stats)
+}
+
+func (wa *WAManager) persistHistoryParticipants(conv *waHistorySync.Conversation) {
+	if conv == nil || wa.store == nil {
+		return
+	}
+	group, err := types.ParseJID(conv.GetID())
+	if err != nil || group.User == "" || group.Server != types.GroupServer || len(conv.GetParticipant()) == 0 {
+		return
+	}
+	chatJID := group.ToNonAD().String()
+	_ = wa.store.withTx(context.Background(), func(tx *sql.Tx) error {
+		for _, p := range conv.GetParticipant() {
+			if jid, err := normalizeParticipantJID(p.GetUserJID()); p != nil && err == nil {
+				if err := writeParticipantTx(tx, chatJID, jid, int(p.GetRank()), participantWrite{source: participantHistory}); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+}
+
+func (wa *WAManager) persistRoster(chat string, participants []types.GroupParticipant, revision *int64, stats *rosterStats) (int, error) {
+	processed := 0
+	for len(participants) > 0 {
+		n := min(len(participants), rosterBatchSize)
+		batch := make([]rosterMember, 0, n)
+		for _, p := range participants[:n] {
+			var jid types.JID
+			for _, c := range []types.JID{p.PhoneNumber, p.JID, p.LID} {
+				if norm, err := normalizeParticipantJID(c.String()); err == nil {
+					jid, _ = types.ParseJID(norm)
+					break
+				}
+			}
+			if jid.IsEmpty() {
+				continue
+			}
+			rank := 0
+			if p.IsSuperAdmin {
+				rank = 2
+			} else if p.IsAdmin {
+				rank = 1
+			}
+			m, lid := rosterMember{jid: jid, name: p.DisplayName, rank: rank}, p.LID
+			if lid.User == "" || lid.Server != types.HiddenUserServer {
+				lid = p.JID
+			}
+			if lid.User != "" && lid.Server == types.HiddenUserServer {
+				if _, phone, valid := normalizedParticipantMapping(lid.ToNonAD().String(), p.PhoneNumber.String()); valid && phone == jid.String() {
+					m.lid = lid.ToNonAD().String()
+				}
+			}
+			batch = append(batch, m)
+		}
+		participants = participants[n:]
+		if len(batch) == 0 {
+			continue
+		}
+		written, err := wa.commitRoster(chat, batch, revision, stats)
+		if processed += written; err != nil {
+			return processed, err
+		}
+	}
+	return processed, nil
+}
+
+func (wa *WAManager) commitRoster(chat string, batch []rosterMember, revision *int64, stats *rosterStats) (int, error) {
+	started := time.Now()
+	wa.historyWrites.acquire(false, false)
+	unchanged, err := wa.store.writeRosterBatch(chat, batch, revision, started, stats)
+	wa.historyWrites.release()
+	if err != nil {
+		var dbErr *sqlite.Error
+		if !errors.As(err, &dbErr) || dbErr.Code()&0xff != sqlite3.SQLITE_CONSTRAINT {
+			return 0, err
+		}
+		if len(batch) == 1 {
+			stats.failed++
+			return 0, nil
+		}
+		mid := len(batch) / 2
+		left, err := wa.commitRoster(chat, batch[:mid], revision, stats)
+		if err != nil {
+			return left, err
+		}
+		right, err := wa.commitRoster(chat, batch[mid:], revision, stats)
+		return left + right, err
+	}
+	stats.batches, stats.unchanged = stats.batches+1, stats.unchanged+unchanged
+	if revision == nil {
+		for _, m := range batch {
+			go wa.fetchMissingAvatar(context.Background(), m.jid)
+		}
+	}
+	return len(batch), nil
 }
 
 func (wa *WAManager) handleGroupInfoEvent(evt *events.GroupInfo) {
@@ -969,294 +1104,248 @@ func (wa *WAManager) handleGroupInfoEvent(evt *events.GroupInfo) {
 	if evt.Name != nil {
 		chat.Name = &evt.Name.Name
 	}
-	patch := groupMetadataUpdateFromGroupInfoEvent(evt)
 	if evt.Link != nil && evt.Link.Type == types.GroupLinkChangeTypeParent {
-		chat.IsCommunity = true
-		chat.IsCommunitySet = true
+		chat.IsCommunity, chat.IsCommunitySet = true, true
 	}
 	if evt.Unlink != nil && evt.Unlink.Type == types.GroupLinkChangeTypeParent {
 		chat.IsCommunitySet = true
 	}
-	if err := wa.store.UpsertChat(chat); err != nil {
-		log.Printf("[wa] failed to upsert group chat %s after metadata event: %v", chatJID, err)
+	if wa.store.UpsertChat(chat) != nil {
 		return
 	}
-	if err := wa.store.UpsertGroupMetadata(chatJID, patch); err != nil {
-		log.Printf("[wa] failed to persist group metadata event for %s: %v", chatJID, err)
+	_ = wa.store.UpsertGroupMetadata(chatJID, groupMetadataUpdateFromGroupInfoEvent(evt))
+	for _, c := range []struct {
+		members []types.JID
+		rank    int
+		remove  bool
+		source  participantSource
+	}{
+		{evt.Join, 0, false, participantLive}, {evt.Promote, 1, false, participantRoleChange},
+		{evt.Demote, 0, false, participantRoleChange}, {evt.Leave, 0, true, participantLive},
+	} {
+		for _, jid := range c.members {
+			_ = wa.store.writeParticipant(evt.JID.String(), jid.String(), c.rank, participantWrite{source: c.source, remove: c.remove})
+		}
 	}
-	wa.persistLiveParticipants(evt)
-	publishRealtime(RealtimeEvent{Type: "chat", ChatID: chatJID})
-
-	if evt.Link != nil && evt.Link.Type == types.GroupLinkChangeTypeSub && evt.Link.Group.JID.User != "" {
-		parentJID := chatJID
-		childJID := evt.Link.Group.JID.ToNonAD().String()
-		if err := wa.store.UpsertChat(Chat{ID: childJID, IsGroup: true}); err != nil {
-			log.Printf("[wa] failed to create child group chat %s: %v", childJID, err)
+	realtimeHub.Publish(RealtimeEvent{Type: "chat", ChatID: chatJID})
+	updateSub := func(link *types.GroupLinkChange, parent string, create bool) {
+		if link == nil || link.Type != types.GroupLinkChangeTypeSub || link.Group.JID.User == "" {
 			return
 		}
-		if err := wa.store.UpsertGroupMetadata(childJID, GroupMetadataPatch{
-			ParentGroupJID:  &parentJID,
-			LinkedParentJID: &parentJID,
-		}); err != nil {
-			log.Printf("[wa] failed to persist parent relationship for %s: %v", childJID, err)
-		} else {
-			publishRealtime(RealtimeEvent{Type: "chat", ChatID: childJID})
+		childJID := link.Group.JID.ToNonAD().String()
+		if create && wa.store.UpsertChat(Chat{ID: childJID, IsGroup: true}) != nil {
+			return
+		}
+		if wa.store.UpsertGroupMetadata(childJID, GroupMetadataPatch{ParentGroupJID: &parent, LinkedParentJID: &parent}) == nil {
+			realtimeHub.Publish(RealtimeEvent{Type: "chat", ChatID: childJID})
 		}
 	}
-	if evt.Unlink != nil && evt.Unlink.Type == types.GroupLinkChangeTypeSub && evt.Unlink.Group.JID.User != "" {
-		childJID := evt.Unlink.Group.JID.ToNonAD().String()
-		cleared := ""
-		if err := wa.store.UpsertGroupMetadata(childJID, GroupMetadataPatch{
-			ParentGroupJID:  &cleared,
-			LinkedParentJID: &cleared,
-		}); err != nil {
-			log.Printf("[wa] failed to clear parent relationship for %s: %v", childJID, err)
-		} else {
-			publishRealtime(RealtimeEvent{Type: "chat", ChatID: childJID})
-		}
-	}
+	updateSub(evt.Link, chatJID, true)
+	updateSub(evt.Unlink, "", false)
 }
 
-func groupMetadataUpdateFromGroupInfo(group types.GroupInfo) GroupMetadataPatch {
-	patch := GroupMetadataPatch{
-		IsLocked:               boolPointer(group.GroupLocked.IsLocked),
-		IsAnnouncement:         boolPointer(group.GroupAnnounce.IsAnnounce),
-		IsEphemeral:            boolPointer(group.GroupEphemeral.IsEphemeral),
-		DisappearingTimer:      intPointer(int(group.GroupEphemeral.DisappearingTimer)),
-		IsJoinApprovalRequired: boolPointer(group.GroupMembershipApprovalMode.IsJoinApprovalRequired),
-		IsDefaultSubgroup:      boolPointer(group.GroupIsDefaultSub.IsDefaultSubGroup),
-		IsSuspended:            boolPointer(group.Suspended),
+func topicDesc(topic string, deleted bool) *string {
+	if deleted {
+		return new("")
 	}
-	if group.OwnerJID.User != "" && group.OwnerJID.Server != "" {
-		owner := group.OwnerJID.ToNonAD().String()
-		patch.OwnerJID = &owner
+	return &topic
+}
+func groupMetadataUpdateFromGroupInfo(g types.GroupInfo) GroupMetadataPatch {
+	p := GroupMetadataPatch{
+		IsLocked: new(g.GroupLocked.IsLocked), IsAnnouncement: new(g.GroupAnnounce.IsAnnounce),
+		IsEphemeral: new(g.GroupEphemeral.IsEphemeral), DisappearingTimer: new(int(g.GroupEphemeral.DisappearingTimer)),
+		IsJoinApprovalRequired: new(g.GroupMembershipApprovalMode.IsJoinApprovalRequired),
+		IsDefaultSubgroup:      new(g.GroupIsDefaultSub.IsDefaultSubGroup), IsSuspended: new(g.Suspended),
 	}
-	if !group.GroupCreated.IsZero() {
-		createdAt := group.GroupCreated.UTC().Format(time.RFC3339Nano)
-		patch.CreatedAt = &createdAt
+	if g.OwnerJID.User != "" && g.OwnerJID.Server != "" {
+		p.OwnerJID = new(g.OwnerJID.ToNonAD().String())
 	}
-	if group.GroupTopic.Topic != "" || group.GroupTopic.TopicDeleted {
-		description := group.GroupTopic.Topic
-		if group.GroupTopic.TopicDeleted {
-			description = ""
-		}
-		patch.Description = &description
+	if !g.GroupCreated.IsZero() {
+		p.CreatedAt = new(g.GroupCreated.UTC().Format(time.RFC3339Nano))
 	}
-	if group.GroupLinkedParent.LinkedParentJID.User != "" {
-		linkedParent := group.GroupLinkedParent.LinkedParentJID.ToNonAD().String()
-		patch.LinkedParentJID = &linkedParent
+	if g.GroupTopic.Topic != "" || g.GroupTopic.TopicDeleted {
+		p.Description = topicDesc(g.GroupTopic.Topic, g.GroupTopic.TopicDeleted)
 	}
-	return patch
+	if g.GroupLinkedParent.LinkedParentJID.User != "" {
+		p.LinkedParentJID = new(g.GroupLinkedParent.LinkedParentJID.ToNonAD().String())
+	}
+	return p
+}
+func groupMetadataUpdateFromHistoryConversation(c *waHistorySync.Conversation) GroupMetadataPatch {
+	if c == nil {
+		return GroupMetadataPatch{}
+	}
+	p := GroupMetadataPatch{
+		Description: c.Description, ParentGroupJID: c.ParentGroupID, IsLocked: c.Locked,
+		IsSuspended: c.Suspended, IsDeleted: c.Terminated, IsDefaultSubgroup: c.IsDefaultSubgroup,
+		OwnerJID: c.CreatedBy, OwnerJIDFallback: c.CreatedBy != nil,
+	}
+	if c.GetCreatedAt() > 0 {
+		p.CreatedAt = new(time.Unix(int64(c.GetCreatedAt()), 0).UTC().Format(time.RFC3339))
+	}
+	if c.EphemeralExpiration != nil {
+		timer := int(c.GetEphemeralExpiration())
+		p.DisappearingTimer, p.IsEphemeral = &timer, new(timer > 0)
+	}
+	return p
+}
+func groupMetadataUpdateFromGroupInfoEvent(e *events.GroupInfo) GroupMetadataPatch {
+	var p GroupMetadataPatch
+	if e == nil {
+		return p
+	}
+	if e.Topic != nil {
+		p.Description = topicDesc(e.Topic.Topic, e.Topic.TopicDeleted)
+	}
+	if e.Locked != nil {
+		p.IsLocked = new(e.Locked.IsLocked)
+	}
+	if e.Announce != nil {
+		p.IsAnnouncement = new(e.Announce.IsAnnounce)
+	}
+	if e.Ephemeral != nil {
+		p.IsEphemeral, p.DisappearingTimer = new(e.Ephemeral.IsEphemeral), new(int(e.Ephemeral.DisappearingTimer))
+	}
+	if e.MembershipApprovalMode != nil {
+		p.IsJoinApprovalRequired = new(e.MembershipApprovalMode.IsJoinApprovalRequired)
+	}
+	if e.Delete != nil {
+		p.IsDeleted = new(e.Delete.Deleted)
+	}
+	if e.Suspended || e.Unsuspended {
+		p.IsSuspended = new(e.Suspended)
+	}
+	return p
 }
 
-func groupMetadataUpdateFromHistoryConversation(conv *waHistorySync.Conversation) GroupMetadataPatch {
-	var patch GroupMetadataPatch
-	if conv == nil {
-		return patch
+func (wa *WAManager) restoreChatPins(ctx context.Context) {
+	client := activeWAClient(false)
+	if client == nil || client.Store == nil || client.Store.ChatSettings == nil || wa.store == nil {
+		return
 	}
-	if conv.Description != nil {
-		patch.Description = conv.Description
-	}
-	if conv.CreatedBy != nil {
-		patch.OwnerJID = conv.CreatedBy
-		patch.OwnerJIDFallback = true
-	}
-	if conv.CreatedAt != nil && conv.GetCreatedAt() > 0 {
-		createdAt := time.Unix(int64(conv.GetCreatedAt()), 0).UTC().Format(time.RFC3339)
-		patch.CreatedAt = &createdAt
-	}
-	if conv.Locked != nil {
-		patch.IsLocked = boolPointer(conv.GetLocked())
-	}
-	if conv.EphemeralExpiration != nil {
-		timer := int(conv.GetEphemeralExpiration())
-		patch.DisappearingTimer = &timer
-		patch.IsEphemeral = boolPointer(timer > 0)
-	}
-	if conv.Suspended != nil {
-		patch.IsSuspended = boolPointer(conv.GetSuspended())
-	}
-	if conv.Terminated != nil {
-		patch.IsDeleted = boolPointer(conv.GetTerminated())
-	}
-	if conv.ParentGroupID != nil {
-		patch.ParentGroupJID = conv.ParentGroupID
-	}
-	if conv.IsDefaultSubgroup != nil {
-		patch.IsDefaultSubgroup = boolPointer(conv.GetIsDefaultSubgroup())
-	}
-	return patch
-}
-
-func groupMetadataUpdateFromGroupInfoEvent(evt *events.GroupInfo) GroupMetadataPatch {
-	var patch GroupMetadataPatch
-	if evt == nil {
-		return patch
-	}
-	if evt.Topic != nil {
-		description := evt.Topic.Topic
-		if evt.Topic.TopicDeleted {
-			description = ""
-		}
-		patch.Description = &description
-	}
-	if evt.Locked != nil {
-		patch.IsLocked = boolPointer(evt.Locked.IsLocked)
-	}
-	if evt.Announce != nil {
-		patch.IsAnnouncement = boolPointer(evt.Announce.IsAnnounce)
-	}
-	if evt.Ephemeral != nil {
-		patch.IsEphemeral = boolPointer(evt.Ephemeral.IsEphemeral)
-		timer := int(evt.Ephemeral.DisappearingTimer)
-		patch.DisappearingTimer = &timer
-	}
-	if evt.MembershipApprovalMode != nil {
-		patch.IsJoinApprovalRequired = boolPointer(evt.MembershipApprovalMode.IsJoinApprovalRequired)
-	}
-	if evt.Delete != nil {
-		patch.IsDeleted = boolPointer(evt.Delete.Deleted)
-	}
-	if evt.Suspended {
-		patch.IsSuspended = boolPointer(true)
-	} else if evt.Unsuspended {
-		patch.IsSuspended = boolPointer(false)
-	}
-	return patch
-}
-
-func boolPointer(value bool) *bool { return &value }
-
-func intPointer(value int) *int { return &value }
-
-func (wa *WAManager) SendText(ctx context.Context, chatID, text, clientSendID string) (result Message, resultErr error) {
-	ctx, finish := traceStart(ctx, "whatsapp.send_text", map[string]any{"text_bytes": len(text), "client_send_id_present": clientSendID != ""})
-	defer func() { finish(resultErr) }()
-	return wa.sendOutgoing(ctx, chatID, text, clientSendID, nil, "")
-}
-
-func (wa *WAManager) sendOutgoing(ctx context.Context, chatID, text, clientSendID string, attachment *stagedAttachment, replyID string, mentions ...string) (Message, error) {
-	to, err := types.ParseJID(chatID)
+	wa.store.mu.RLock()
+	ids, err := queryStrings(ctx, wa.store.db, `SELECT jid FROM chats WHERE pin_changed_at=0 UNION SELECT lid_jid FROM jid_mappings JOIN chats ON jid=phone_jid WHERE pin_changed_at=0`)
+	wa.store.mu.RUnlock()
 	if err != nil {
-		return Message{}, fmt.Errorf("%w: %v", errInvalidChatID, err)
+		return
 	}
-	if to.User == "" || to.Server == "" {
+	for _, id := range ids {
+		if jid, err := types.ParseJID(id); err == nil {
+			if settings, err := client.Store.ChatSettings.GetChatSettings(ctx, jid); err != nil {
+				return
+			} else if settings.Pinned {
+				_ = wa.store.applyChatPin(jid, true, 1)
+			}
+		}
+	}
+}
+
+func (wa *WAManager) sendPendingReads() {
+	for {
+		time.Sleep(time.Second)
+		wa.mu.RLock()
+		client, s, connected := wa.client, wa.store, wa.status == "connected" && wa.paired
+		wa.mu.RUnlock()
+		if !connected || client == nil || s == nil {
+			continue
+		}
+		chat, sender, ids, err := s.claimReads()
+		jid, err1 := types.ParseJID(chat)
+		author, err2 := types.ParseJID(sender)
+		if err != nil || err1 != nil || err2 != nil {
+			continue
+		}
+		ctx, cancel, ok := s.receiptContext(ids[0])
+		if !ok {
+			continue
+		}
+		err = client.MarkRead(ctx, ids, time.Now(), jid, author)
+		cancel()
+		if err != nil {
+			log.Printf("read receipt deferred: %v", err)
+			continue
+		}
+		for _, id := range ids {
+			_, _ = s.db.Exec("DELETE FROM pending_reads WHERE message_id=?", id)
+		}
+	}
+}
+
+// --- Outgoing Messages & Read Marking ---
+
+func (wa *WAManager) sendOutgoing(ctx context.Context, chatID, text, clientSendID string, att *stagedAttachment, replyID string, mentions ...string) (Message, error) {
+	to, ok := parseChatJID(chatID, false)
+	if !ok {
 		return Message{}, errInvalidChatID
 	}
-	wa.mu.RLock()
-	client := wa.client
-	wa.mu.RUnlock()
+	client := activeWAClient(false)
 	if client == nil || wa.store == nil {
 		return Message{}, errWAUnavailable
 	}
-	id := client.GenerateMessageID()
-	senderID := ""
+	id, senderID := client.GenerateMessageID(), ""
 	if client.Store.ID != nil {
 		senderID = client.Store.ID.String()
 	}
-	message := Message{
-		ID:            string(id),
-		ClientSendID:  clientSendID,
-		ChatJID:       chatID,
-		SenderID:      senderID,
-		Text:          text,
-		Timestamp:     time.Now().UTC().Format(time.RFC3339Nano),
-		Status:        "sent",
-		IsFromMe:      true,
-		MentionedJIDs: append([]string{}, mentions...),
+	msg := Message{
+		ID: string(id), ClientSendID: clientSendID, ChatJID: chatID, SenderID: senderID,
+		Text: text, Timestamp: time.Now().UTC().Format(time.RFC3339Nano), Status: "sent",
+		IsFromMe: true, MentionedJIDs: append([]string{}, mentions...),
 	}
 	wire := &waE2E.Message{Conversation: proto.String(text)}
+	var err error
 	if replyID != "" {
-		message.Quote, err = wa.store.messageTarget(ctx, chatID, replyID)
-		if err != nil {
+		if msg.Quote, err = wa.store.messageTarget(ctx, chatID, replyID); err != nil {
 			return Message{}, err
 		}
 	}
-	if attachment != nil {
-		wire, err = uploadAttachment(ctx, client, attachment, text)
-		if err != nil {
+	if att != nil {
+		if wire, err = uploadAttachment(ctx, client, att, text); err != nil {
 			return Message{}, err
 		}
-		message.MediaType, _, message.AttachmentName, message.MediaPayload = attachmentFromMessage(wire, true)
-		if len(message.MediaPayload) > 0 {
-			message.AttachmentName = attachment.name
+		msg.MediaType, _, msg.AttachmentName, msg.MediaPayload = attachmentFromMessage(wire, true)
+		if len(msg.MediaPayload) > 0 {
+			msg.AttachmentName = att.name
 		}
 	}
-	if message.Quote != nil || len(mentions) > 0 {
-		attachMessageContext(wire, message.Quote, mentions)
+	if msg.Quote != nil || len(mentions) > 0 {
+		attachMessageContext(wire, msg.Quote, mentions)
 	}
-	return wa.dispatchOutgoing(ctx, message, func() (whatsmeow.SendResponse, error) {
+	return wa.dispatchOutgoing(ctx, msg, func() (whatsmeow.SendResponse, error) {
 		return client.SendMessage(ctx, to, wire, whatsmeow.SendRequestExtra{ID: id})
 	})
 }
 
-func (wa *WAManager) dispatchOutgoing(ctx context.Context, message Message, send func() (whatsmeow.SendResponse, error)) (Message, error) {
-	write := wa.trackOutgoing(ctx, message)
-	sendStarted := time.Now()
-	response, err := send()
-	traceEvent(ctx, "whatsapp.send_network", map[string]any{
-		"duration_ns": time.Since(sendStarted).Nanoseconds(),
-		"queue_ns":    response.DebugTimings.Queue.Nanoseconds(),
-		"send_ns":     response.DebugTimings.Send.Nanoseconds(),
-		"response_ns": response.DebugTimings.Resp.Nanoseconds(),
-		"failed":      err != nil,
-	})
-	if err != nil {
-		wa.outgoing.mu.Lock()
-		delete(wa.outgoing.tracked, message.ID)
-		wa.outgoing.mu.Unlock()
+func (wa *WAManager) dispatchOutgoing(ctx context.Context, msg Message, send func() (whatsmeow.SendResponse, error)) (Message, error) {
+	w, q := &outgoingWrite{message: msg, ctx: context.WithoutCancel(ctx)}, &wa.outgoing
+	q.mu.Lock()
+	if q.tracked == nil {
+		q.tracked = map[string]*outgoingWrite{}
+	}
+	q.tracked[msg.ID] = w
+	q.mu.Unlock()
+	if _, err := send(); err != nil {
+		q.mu.Lock()
+		delete(q.tracked, msg.ID)
+		q.mu.Unlock()
 		return Message{}, fmt.Errorf("failed to send message: %w", err)
 	}
-	wa.enqueueOutgoing(write)
-	return message, nil
+	wa.enqueueOutgoing(w)
+	return msg, nil
 }
 
 func (wa *WAManager) MarkRead(ctx context.Context, chatID string, sendReceipt bool, messageIDs []string) (int, error) {
-	chatJID, err := types.ParseJID(chatID)
-	if err != nil {
-		return 0, fmt.Errorf("%w: %v", errInvalidChatID, err)
-	}
-	if chatJID.User == "" || chatJID.Server == "" {
+	chatJID, ok := parseChatJID(chatID, false)
+	if !ok {
 		return 0, errInvalidChatID
 	}
-
-	wa.mu.RLock()
-	store := wa.store
-	wa.mu.RUnlock()
-	if store == nil {
+	if wa.store == nil {
 		return 0, errPersistMessage
 	}
-	unreadCount, err := store.readThrough(chatJID.String(), messageIDs, len(messageIDs) == 0, sendReceipt)
+	unread, err := wa.store.readThrough(chatJID.String(), messageIDs, len(messageIDs) == 0, sendReceipt)
 	if err != nil {
 		return 0, fmt.Errorf("%w: %v", errPersistMessage, err)
 	}
-	publishRealtime(RealtimeEvent{Type: "receipt", ChatID: chatJID.String(), MessageIDs: messageIDs})
-	publishRealtime(RealtimeEvent{Type: "chat", ChatID: chatJID.String()})
-	return unreadCount, nil
-}
-
-func (wa *WAManager) Disconnect() { wa.client.Disconnect() }
-
-func (wa *WAManager) endSession() {
-	wa.mu.Lock()
-	defer wa.mu.Unlock()
-	wa.paired = false
-	wa.pairingAttempt++
-	wa.authError = relinkError
-	wa.status = "session_ended"
-	wa.qrCode = ""
-}
-
-func (wa *WAManager) Logout() error {
-	if err := wa.client.Logout(context.Background()); err != nil {
-		return err
-	}
-	wa.endSession()
-	return nil
-}
-
-func (wa *WAManager) ResetSession() error {
-	wa.endSession()
-	wa.client.Disconnect()
-	return wa.client.Store.Delete(context.Background())
+	realtimeHub.Publish(RealtimeEvent{Type: "receipt", ChatID: chatJID.String(), MessageIDs: messageIDs})
+	realtimeHub.Publish(RealtimeEvent{Type: "chat", ChatID: chatJID.String()})
+	return unread, nil
 }

@@ -12,14 +12,14 @@ The [current chat](../src/app/components/tab-active-panel/current-chat.tsx) host
 ### How the draft reaches WhatsApp
 
 - [ComposerInput](../src/app/components/tab-active-panel/composer-input.tsx) receives the current group's contacts and the user's identity. The picker uses the local roster, so a missing participant may need to sync first.
-- [Mention tracking](../src/app/components/tab-active-panel/composer-mentions.ts) stores each selected member's WhatsApp identifier (JID) and character range in CodeMirror. Edits before a name shift its range. Undo restores the previous mention state. The sender never looks up a recipient by display name.
+- [Mention tracking](../src/app/components/tab-active-panel/composer-input.tsx) stores each selected member's WhatsApp identifier (JID) and character range in CodeMirror. Edits before a name shift its range. Undo restores the previous mention state. The sender never looks up a recipient by display name.
 - On submit, the composer replaces selected labels with numeric tokens and collects JIDs in text order. For example, selecting Maya twice can produce `Hi @123, thanks @123` with `mentionedJids` equal to `["123@lid", "123@lid"]`. Typing a name alone adds no mention metadata.
 - [CurrentChatProvider](../src/app/context/current-chat-provider.tsx) includes the IDs on the pending text bubble. [The API client](../src/app/backend.ts) sends them with text or a staged attachment and includes `replyToId` when replying. See the [backend send contract](../src-go/backend.md#post-apichatsidsend).
-- [ChatMessage](../src/app/components/tab-active-panel/chat-message.tsx) resolves saved names and participant aliases when rendering the message. Clicking a resolved mention opens that person's chat.
+- [ChatMessage](../src/app/components/tab-active-panel/current-chat.tsx) resolves saved names and participant aliases when rendering the message. Clicking a resolved mention opens that person's chat.
 
 ## Select and download media
 
-1. Open **⋮ → Select media** in the [chat header](../src/app/components/tab-active-panel/contact-header.tsx). The conversation normally has no selection toolbar.
+1. Open **⋮ → Select media** in the [chat header](../src/app/components/tab-active-panel/current-chat.tsx). The conversation normally has no selection toolbar.
 2. Check the attachments to save. The toolbar shows the count and enables **Download** once at least one item is selected.
 3. Choose **Download** and follow the desktop save prompt, or choose **Cancel** to leave selection mode. Switching chats clears the selection.
 4. [MediaSelection](../src/app/components/tab-active-panel/media.tsx) shows progress and results. **Retry failed** resubmits only failed files. **Dismiss** clears the result. A download status can remain visible after selection ends.

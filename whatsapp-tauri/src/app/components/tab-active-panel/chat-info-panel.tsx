@@ -1,12 +1,15 @@
-import { useEffect, useMemo, useState } from "react";
+import { useContext, useEffect, useMemo, useState } from "react";
+import dayjs from "dayjs";
 import {
   ArchiveBoxIcon, ArrowLeftIcon, ArrowUUpLeftIcon, BellIcon, BellSlashIcon, CaretDownIcon, CaretRightIcon, CaretUpIcon, CheckIcon, ClockIcon, DotsThreeIcon,
   FileAudioIcon, FileTextIcon, FilmStripIcon, ImageIcon, LinkIcon, MagnifyingGlassIcon, ProhibitIcon, PushPinIcon, PushPinSlashIcon, SignOutIcon, TrashIcon, UserPlusIcon, XIcon,
 } from "@phosphor-icons/react";
+import type { Pin } from "@/app/backend";
 import { CurrentChatContactsGroup } from "@/app/context/current-chat-provider";
-import { Chat, Contact, Message, useChats } from "@/app/context/providers";
-import { getDisplayNameFromJid, resolveContactDisplayName, toMs, useAsyncAction } from "@/app/utils";
+import { Chat, Contact, ContactsContext, Message, useChats } from "@/app/context/providers";
+import { getDisplayNameFromJid, normalizeJid, resolveContactDisplayName, resolveMessageIdentity, toMs, useAsyncAction } from "@/app/utils";
 import { Profile } from "../ui";
+import { PinText, useActions } from "./message-actions";
 
 const DURATIONS = ["Off", "1 day", "7 days", "3 months"];
 const MEDIA_FILTERS = [["image", "Images"], ["video", "Videos"], ["audio", "Audio"], ["link", "Links"], ["file", "Files"]] as const;
@@ -18,8 +21,18 @@ const GroupRow = ({ chat }: { chat: Chat }) => (
   <div className="flex items-center gap-3 px-1 py-2.5"><Profile size="11" url={chat.groupAvatar} isGroup /><span className="min-w-0 flex-1 truncate text-sm text-white/85">{chat.groupName ?? getDisplayNameFromJid(chat.id)}</span></div>
 );
 
-export default function ChatInfoPanel({ chatId, contact, group, messages, userId }: { chatId: string; contact: Contact | null; group: CurrentChatContactsGroup | null; messages: Message[]; userId: string }) {
+const formatPinExpiry = (expires: number) => {
+  if (!Number.isFinite(expires) || expires <= 0) return "";
+  const d = dayjs(expires);
+  return d.isValid() ? `Expires ${d.format(d.year() === dayjs().year() ? "MMM D" : "MMM D, YYYY")}` : "";
+};
+
+export default function ChatInfoPanel({ chatId, contact, group, messages, userId, onNavigate }: {
+  chatId: string; contact: Contact | null; group: CurrentChatContactsGroup | null; messages: Message[]; userId: string; onNavigate?: () => void;
+}) {
   const { chats: { complete }, setChatArchived, setChatMuted, setChatPinned } = useChats();
+  const actions = useActions(), getContact = useContext(ContactsContext)?.getContact ?? (() => undefined);
+  const pins = actions?.pins ?? [];
   const chat = complete.find((c) => c.id === chatId), muted = Boolean(chat?.muted), pinned = Boolean(chat?.pinned), archived = Boolean(chat?.archived);
   const muteAction = useAsyncAction("Could not update chat mute."), pinAction = useAsyncAction("Could not update chat pin.", true), archiveAction = useAsyncAction("Could not sync archive. Check your WhatsApp connection.");
   const [showAll, setShowAll] = useState(false), [mediaFilter, setMediaFilter] = useState<(typeof MEDIA_FILTERS)[number][0]>("image");
@@ -35,6 +48,13 @@ export default function ChatInfoPanel({ chatId, contact, group, messages, userId
   const members = useMemo(() => (group ? Object.entries(group.contacts) : []).map(([id, member]) => ({
     contact: member, id, isSelf: id === userId || member?.id === userId, role: member?.rank === 2 ? "Superadmin" : member?.rank === 1 ? "Admin" : undefined, name: member?.displayName ?? resolveContactDisplayName({ jid: id }),
   })).sort((a, b) => Number(Boolean(b.contact?.isSaved)) - Number(Boolean(a.contact?.isSaved)) || Number(b.isSelf) - Number(a.isSelf) || a.name.localeCompare(b.name)), [group, userId]);
+
+  const participants = useMemo(() => Object.values(group?.contacts ?? {}).filter((c): c is Contact => Boolean(c)), [group]);
+  const pinSender = (pin: Pin) => {
+    const own = pin.isFromMe || (Boolean(userId) && normalizeJid(pin.senderId) === normalizeJid(userId)) || messages.find((m) => m.id === pin.id)?.isSentFromUser;
+    if (own) return "You";
+    return resolveMessageIdentity(pin.senderId, participants, getContact)?.name || (!group ? contact?.displayName : undefined) || "Unknown sender";
+  };
 
   const query = memberSearch.trim().toLowerCase();
   const matchingMembers = members.filter(({ contact: m, id, isSelf, name, role }) => [name, id, m?.phone, m?.statusMessage, role, isSelf ? "You" : ""].some((v) => v?.toLowerCase().includes(query)));
@@ -61,6 +81,36 @@ export default function ChatInfoPanel({ chatId, contact, group, messages, userId
           <h3 className="max-w-full truncate text-xl font-semibold">{group?.name ?? contact?.displayName}</h3>
           {group ? <button type="button" className={`${GREEN_BTN} mt-1 px-1 font-normal`}>Add a description</button> : <p className="mt-1 text-sm text-white/50">{contact?.statusMessage || "Online"}</p>}
         </section>
+        {pins.length > 0 && (
+          <section aria-label="Pinned messages" className="py-3">
+            <div className="mb-3 flex items-center justify-between py-1"><h3 className="text-sm font-medium text-white/70">Pinned messages</h3><span className="text-xs text-white/45">{pins.length}</span></div>
+            <div className="divide-y divide-white/8 overflow-hidden rounded-xl border border-white/10 bg-white/3">
+              {pins.map((pin) => {
+                const sender = pinSender(pin), expiry = formatPinExpiry(pin.expires);
+                return (
+                  <div key={pin.id} className="flex items-start gap-1 p-1.5 transition-colors hover:bg-white/6">
+                    <button type="button" onClick={() => { actions?.jump(pin.id); onNavigate?.(); }} className="flex min-w-0 flex-1 items-start gap-2.5 rounded-lg px-2 py-1.5 text-left focus-visible:outline-2 focus-visible:outline-emerald-400">
+                      <PushPinIcon aria-hidden size={16} weight="fill" className="mt-0.5 shrink-0 text-[#a8adb0]" />
+                      <span className="min-w-0 flex-1">
+                        <span className="flex items-center justify-between gap-2 text-xs">
+                          <span className="truncate font-medium text-emerald-400">{sender}</span>
+                          {expiry && <time dateTime={new Date(pin.expires).toISOString()} className="shrink-0 text-[11px] text-white/45">{expiry}</time>}
+                        </span>
+                        <span className="mt-0.5 line-clamp-2 block text-sm text-white/85 [overflow-wrap:anywhere]"><PinText pin={pin} participants={participants} getContact={getContact} completeChats={complete} /></span>
+                      </span>
+                    </button>
+                    {actions?.canSend && (
+                      <button type="button" aria-label={`Unpin message from ${sender}`} title="Unpin" onClick={() => void actions.pin(pin.id, 0)}
+                        className="mt-1 flex size-7 shrink-0 items-center justify-center rounded-full text-white/50 hover:bg-white/10 hover:text-white focus-visible:outline-2 focus-visible:outline-emerald-400">
+                        <PushPinSlashIcon aria-hidden size={16} />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
         {group && (
           <section className="py-3">
             <div className={`mb-3 flex items-center justify-between py-1 ${showAllMembers ? "sticky top-0 z-20 bg-panel" : ""}`}><h3 className="text-sm font-medium text-white/70">Members</h3>{showAllMembers && <button type="button" className={`${GREEN_BTN} w-20 leading-5`} onClick={() => setShowAllMembers(false)}>Show less</button>}</div>

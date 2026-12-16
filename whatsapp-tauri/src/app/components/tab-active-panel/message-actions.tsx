@@ -1,4 +1,4 @@
-import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import { ArrowBendUpLeftIcon, ArrowBendUpRightIcon, ArrowRightIcon, CaretDownIcon, CheckIcon, CheckSquareIcon, CopyIcon, DownloadSimpleIcon, PencilSimpleIcon, PlusIcon, PushPinIcon, PushPinSlashIcon, SmileyIcon, TrashIcon, XIcon } from "@phosphor-icons/react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { changeMessage, changePin, forwardMessages, getPins, sendReaction, type ForwardResult, type Pin, type Quote } from "../../backend";
@@ -152,8 +152,17 @@ type Actions = {
   quote?: Quote; jump: (id: string) => void; target?: { id: string }; pins: Pin[]; pin: (id: string, seconds: number) => void;
   canSend: boolean; notify: (text: string) => void;
 };
-const ActionContext = createContext<Actions | null>(null);
+export const ActionContext = createContext<Actions | null>(null);
 export const useActions = () => useContext(ActionContext);
+
+export function PinText({ pin, participants, getContact, completeChats = [] }: { pin: Pin; participants: Contact[]; getContact: (id: string) => Contact | undefined; completeChats?: Chat[] }) {
+  return (
+    <>
+      {pin.mediaType && <span className="mr-1 capitalize">{pin.mediaType}</span>}
+      <MessageText value={pin.text || (pin.mediaType ? "" : "Message unavailable")} mentionTargets={resolveMentions(pin.mentionedJids, participants, getContact)} groupMentions={pin.groupMentions} mentionsEveryone={pin.mentionsEveryone} resolveLegacyMention={(id) => resolveMessageIdentity(id, participants, getContact, true)} resolveGroupMention={(groupJid) => resolveGroupMention(groupJid, completeChats)} />
+    </>
+  );
+}
 
 export function QuotePreview({ quote }: { quote: Quote }) {
   const { group, messages } = useCurrentChat(), { getContact } = useContacts(), { profile } = useProfile();
@@ -169,7 +178,9 @@ export function QuotePreview({ quote }: { quote: Quote }) {
   );
 }
 
-export function MessageActions({ chat, canSend, children }: { chat: string; canSend: boolean; children: ReactNode }) {
+export function MessageActions({ chat, canSend, columnClassName, aside, containerRef, children }: {
+  chat: string; canSend: boolean; columnClassName?: string; aside?: ReactNode; containerRef?: Ref<HTMLDivElement>; children: ReactNode;
+}) {
   const { subscribe } = useRealtime(), { group, messages, loadTarget, searchTarget } = useCurrentChat(), { getContact } = useContacts();
   const chatsContext = useContext(ChatsContext);
   const completeChats = chatsContext?.chats.complete ?? [];
@@ -235,18 +246,15 @@ export function MessageActions({ chat, canSend, children }: { chat: string; canS
   const current = pins.length ? pins[index % pins.length] : undefined;
   const participants = Object.values(group?.contacts ?? {}).filter((c) => c !== undefined);
 
-  return (
-    <ActionContext.Provider value={{ selection, toggle, forward, change: (m, editing) => setChangeTarget({ targets: [m], editing }), react, pickReaction, reply, quote, clear: () => setQuote(undefined), jump, target, pin, pins, canSend, notify }}>
+  const column = (
+    <>
       {current && (
         <div className="z-20 flex h-10 w-full shrink-0 items-center gap-3 bg-rail px-4 text-[13px] text-white shadow-sm">
           <button type="button" aria-label={`Pinned message ${index % pins.length + 1} of ${pins.length}. Go to message`}
             className="flex h-full min-w-0 flex-1 items-center gap-3 text-left" onClick={() => { jump(current.id); setIndex((index + 1) % pins.length); }}>
             <span className="flex h-7 w-[3px] flex-col gap-[2px]">{pins.map((p, i) => <span key={p.id} className={`flex-1 rounded-full ${i === index % pins.length ? "bg-accent" : "bg-white/30"}`} />)}</span>
             <PushPinIcon aria-hidden size={18} weight="fill" className="shrink-0 text-[#a8adb0]" />
-            <span className="min-w-0 flex-1 truncate">
-              {current.mediaType && <span className="mr-1 capitalize">{current.mediaType}</span>}
-              <MessageText value={current.text || (current.mediaType ? "" : "Message unavailable")} mentionTargets={resolveMentions(current.mentionedJids, participants, getContact)} groupMentions={current.groupMentions} mentionsEveryone={current.mentionsEveryone} resolveLegacyMention={(id) => resolveMessageIdentity(id, participants, getContact, true)} resolveGroupMention={(groupJid) => resolveGroupMention(groupJid, completeChats)} />
-            </span>
+            <span className="min-w-0 flex-1 truncate"><PinText pin={current} participants={participants} getContact={getContact} completeChats={completeChats} /></span>
           </button>
           {pins.length > 1 && <button type="button" aria-label="Next pinned message" className="py-1 text-[11px] text-white/70" onClick={() => setIndex((index + 1) % pins.length)}>{index % pins.length + 1}/{pins.length}</button>}
           {canSend && <button type="button" aria-label="Pinned message options" className="text-white/65" onClick={(e) => openPopover(pinMenu.current, e.currentTarget, { toggle: true })}><CaretDownIcon size={16} /></button>}
@@ -272,6 +280,17 @@ export function MessageActions({ chat, canSend, children }: { chat: string; canS
         </div>
       )}
       {forwarding && <ForwardDialog chat={chat} ids={forwarding} close={() => forward(undefined)} done={(msg) => { forward(undefined); setSelection(undefined); notify(msg); }} />}
+    </>
+  );
+
+  return (
+    <ActionContext.Provider value={{ selection, toggle, forward, change: (m, editing) => setChangeTarget({ targets: [m], editing }), react, pickReaction, reply, quote, clear: () => setQuote(undefined), jump, target, pin, pins, canSend, notify }}>
+      {aside !== undefined || columnClassName !== undefined ? (
+        <div ref={containerRef} className="@container relative flex min-h-0 flex-1 overflow-hidden">
+          <div className={columnClassName}>{column}</div>
+          {aside}
+        </div>
+      ) : column}
     </ActionContext.Provider>
   );
 }

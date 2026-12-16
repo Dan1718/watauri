@@ -11,6 +11,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"go.mau.fi/whatsmeow/types"
+	"go.mau.fi/whatsmeow/types/events"
 )
 
 func TestHandleMessagesPaginatesAtPageBoundaries(t *testing.T) {
@@ -30,12 +33,62 @@ func TestHandleMessagesPaginatesAtPageBoundaries(t *testing.T) {
 
 func TestMessageMentionsPersistAndReturnInOrder(t *testing.T) {
 	newTestStore(t)
-	insertTestMessages(t,
-		Message{ID: "with-mentions", Timestamp: "2026-07-21T10:01:00Z", MentionedJIDs: []string{"first@lid", "second@s.whatsapp.net"}},
-		Message{ID: "without-mentions", Timestamp: "2026-07-21T10:02:00Z"},
-	)
-	status, page := getMessagePage(t, "/api/chats/c1?limit=10")
-	failf(t, status != http.StatusOK || len(page.Messages) != 2 || !slices.Equal(page.Messages[0].MentionedJIDs, []string{"first@lid", "second@s.whatsapp.net"}) || page.Messages[1].MentionedJIDs == nil || len(page.Messages[1].MentionedJIDs) != 0, "page=%d %#v", status, page.Messages)
+	insertMsg(t, Message{
+		ID: "with-mentions", ChatJID: "chat@g.us", SenderID: "sender", Timestamp: "2026-07-21T10:01:00Z", Status: "received",
+		MentionedJIDs:    []string{"first@lid", "second@s.whatsapp.net"},
+		GroupMentions:    []GroupMention{{GroupJID: "120363430025782169@g.us", GroupSubject: "Core Team"}},
+		MentionsEveryone: true,
+	}, true)
+	insertMsg(t, Message{ID: "without-mentions", ChatJID: "chat@g.us", SenderID: "sender", Timestamp: "2026-07-21T10:02:00Z", Status: "received"}, true)
+	status, page := getMessagePage(t, "/api/chats/chat@g.us?limit=10")
+	failf(t, status != http.StatusOK || len(page.Messages) != 2 || !slices.Equal(page.Messages[0].MentionedJIDs, []string{"first@lid", "second@s.whatsapp.net"}) || len(page.Messages[0].GroupMentions) != 1 || page.Messages[0].GroupMentions[0] != (GroupMention{GroupJID: "120363430025782169@g.us", GroupSubject: "Core Team"}) || !page.Messages[0].MentionsEveryone || page.Messages[1].MentionedJIDs == nil || len(page.Messages[1].MentionedJIDs) != 0 || len(page.Messages[1].GroupMentions) != 0 || page.Messages[1].MentionsEveryone, "page=%d %#v", status, page.Messages)
+
+	// Verify sidebar lastMessage preserves groupMentions and mentionsEveryone.
+	insertMsg(t, Message{
+		ID: "sidebar-msg", ChatJID: "chat@g.us", SenderID: "alice@s.whatsapp.net",
+		Text: "@120363430025782169@g.us @all", Timestamp: "2026-07-21T10:03:00Z", Status: "received",
+		GroupMentions: []GroupMention{{GroupJID: "120363430025782169@g.us", GroupSubject: "Core Team"}}, MentionsEveryone: true,
+	}, true)
+	chats := getChats(t)
+	failf(t, len(chats) != 1 || chats[0].LastMessage == nil || len(chats[0].LastMessage.GroupMentions) != 1 || chats[0].LastMessage.GroupMentions[0].GroupSubject != "Core Team" || !chats[0].LastMessage.MentionsEveryone || chats[0].IsMember == nil || !*chats[0].IsMember, "chats=%#v", chats)
+}
+
+func TestChatMembershipReflectsDeparturesAndDeletedGroups(t *testing.T) {
+	newTestStore(t)
+	must(t, store.bindAccount("100@s.whatsapp.net", false))
+	must(t, store.UpsertChat(Chat{ID: "active@g.us", IsGroup: true}))
+	must(t, store.UpsertChat(Chat{ID: "left@g.us", IsGroup: true}))
+	must(t, store.UpsertChat(Chat{ID: "deleted@g.us", IsGroup: true}))
+	must(t, store.UpsertChat(Chat{ID: "direct@s.whatsapp.net"}))
+	mustExec(t, store.db, `INSERT INTO participant_departures (chat_jid, user_jid, revision) VALUES ('left@g.us', '100@s.whatsapp.net', 1)`)
+	must(t, store.UpsertGroupMetadata("deleted@g.us", GroupMetadataPatch{IsDeleted: new(true)}))
+
+	byID := map[string]Chat{}
+	for _, c := range getChats(t) {
+		byID[c.ID] = c
+	}
+	failf(t, byID["active@g.us"].IsMember == nil || !*byID["active@g.us"].IsMember, "active group should be member: %#v", byID["active@g.us"])
+	failf(t, byID["left@g.us"].IsMember == nil || *byID["left@g.us"].IsMember, "left group should not be member: %#v", byID["left@g.us"])
+	failf(t, byID["deleted@g.us"].IsMember == nil || *byID["deleted@g.us"].IsMember, "deleted group should not be member: %#v", byID["deleted@g.us"])
+	failIf(t, byID["direct@s.whatsapp.net"].IsMember != nil, "direct chat should omit isMember")
+
+	// Link-only community subgroup stub lacks membership evidence until participants or messages arrive.
+	manager := &WAManager{store: store}
+	manager.handleGroupInfoEvent(&events.GroupInfo{
+		JID:  parseTestJID(t, "community@g.us"),
+		Link: &types.GroupLinkChange{Type: types.GroupLinkChangeTypeSub, Group: types.GroupLinkTarget{JID: parseTestJID(t, "subgroup-stub@g.us")}},
+	})
+	byID = map[string]Chat{}
+	for _, c := range getChats(t) {
+		byID[c.ID] = c
+	}
+	failf(t, byID["subgroup-stub@g.us"].IsMember == nil || *byID["subgroup-stub@g.us"].IsMember, "link-only subgroup stub should not be member: %#v", byID["subgroup-stub@g.us"])
+	must(t, store.writeParticipant("subgroup-stub@g.us", "100@s.whatsapp.net", 0, participantWrite{source: participantLive}))
+	byID = map[string]Chat{}
+	for _, c := range getChats(t) {
+		byID[c.ID] = c
+	}
+	failf(t, byID["subgroup-stub@g.us"].IsMember == nil || !*byID["subgroup-stub@g.us"].IsMember, "joined subgroup should be member: %#v", byID["subgroup-stub@g.us"])
 }
 
 func TestNewerRecordedReadSupersedesSnapshot(t *testing.T) {
@@ -261,6 +314,7 @@ func TestMigrateAddsChatAndGroupMetadataWithoutLosingExistingData(t *testing.T) 
 		}
 	}
 	assertCols("chats", "avatar_id", "avatar_picture_id", "avatar_status", "avatar_updated_at", "is_pinned", "is_muted", "mute_until")
+	assertCols("messages", "mentioned_jids", "group_mentions", "mentions_everyone")
 	assertCols("group_metadata", "chat_jid", "description", "owner_jid", "created_at", "is_locked", "is_announce", "is_ephemeral", "disappearing_timer", "is_join_approval_required", "parent_group_jid", "linked_parent_jid", "is_default_subgroup", "is_suspended", "is_deleted")
 	must(t, s.migrate())
 	var name string

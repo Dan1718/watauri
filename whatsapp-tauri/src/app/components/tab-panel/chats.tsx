@@ -3,7 +3,7 @@ import { ArchiveBoxIcon, ArrowsClockwiseIcon, ArrowUUpLeftIcon, CheckCircleIcon,
 import { setUnreadReminder } from "@/app/backend";
 import { useCurrentChat } from "@/app/context/current-chat-provider";
 import { Chat, Filters, useChats, useContacts, useProfile, useRealtime } from "@/app/context/providers";
-import { formatTime, getDisplayNameFromJid, openPopover, resolveContactDisplayName, resolveMentions, resolveMessageIdentity, useAsyncAction } from "@/app/utils";
+import { formatTime, getDisplayNameFromJid, openPopover, resolveContactDisplayName, resolveGroupMention, resolveMentions, resolveMessageIdentity, useAsyncAction } from "@/app/utils";
 import { useMessageSearch } from "../message-search";
 import { splitMessageContent, type MessageContentPart } from "../tab-active-panel/message-text";
 import { MessageStatusIcon, Profile } from "../ui";
@@ -54,7 +54,12 @@ const ChatRow = memo(function ChatRow({ chat, name, avatar, senderName, previewM
   useEffect(() => { if (isHighlighted) rowRef.current?.scrollIntoView({ block: "nearest" }); }, [isHighlighted]);
 
   const lastMessage = chat.messages.at(-1), mutedStyle = !lastMessage || chat.read || lastMessage.isSentFromUser;
-  const previewContent = previewMessage.map((part, i) => part.type === "mention" ? <span key={i} className="text-[#53bdeb]">@{part.target.name ?? part.fallbackText.slice(1)}</span> : part.text);
+  const previewContent = previewMessage.map((part, i) =>
+    part.type === "mention" ? <span key={i} className="text-[#53bdeb]">@{part.target.name ?? part.fallbackText.slice(1)}</span>
+    : part.type === "groupMention" ? <span key={i} className="text-[#53bdeb]">{part.text}</span>
+    : part.type === "everyoneMention" ? <span key={i} className="text-[#53bdeb]">{part.text}</span>
+    : part.text
+  );
   const metaMessage = !lastMessage ? "No messages yet" : lastMessage.isSentFromUser ? <>You: {previewContent}</> : chat.group ? <>{senderName}: {previewContent}</> : previewContent;
   const menuActions = [
     { busy: pin.busy, Icon: chat.pinned ? PushPinSlashIcon : PushPinIcon, label: chat.pinned ? "Unpin chat" : "Pin chat", run: () => pin.run(() => setChatPinned(chat.id, !chat.pinned)) },
@@ -89,7 +94,7 @@ const ChatRow = memo(function ChatRow({ chat, name, avatar, senderName, previewM
 });
 
 function Chats({ selectedTab, onNewChat }: { selectedTab: string; onNewChat: () => void }) {
-  const { filter, search, setChatPinned, setChatArchived, updateFilter, updateSearch, chats: { filtered, isLoading, error } } = useChats();
+  const { filter, search, setChatPinned, setChatArchived, updateFilter, updateSearch, chats: { complete, filtered, isLoading, error } } = useChats();
   const { getContact } = useContacts(), { loadCurrentChat, chatId } = useCurrentChat(), { profile: { blueTickEnabled } } = useProfile();
   const menuRef = useRef<HTMLDivElement>(null), { controls, filtered: messageOnly, results } = useMessageSearch(search);
   const [searchIndex, setSearchIndex] = useState(0), [pagination, setPagination] = useState({ search: "", count: CHAT_PAGE_SIZE });
@@ -168,7 +173,7 @@ function Chats({ selectedTab, onNewChat }: { selectedTab: string; onNewChat: () 
                   {matchingChats.slice(0, visibleCount).map((chat, index) => {
                     const contactId = typeof chat.contactId === "string" ? chat.contactId : undefined, participants = chat.participants ?? [], lastMessage = chat.messages.at(-1);
                     const senderName = lastMessage?.isSentFromUser ? "You" : lastMessage && chat.group ? resolveMessageIdentity(lastMessage.contactId, participants, getContact)?.name ?? "Unknown contact" : undefined;
-                    const previewMessage = lastMessage ? splitMessageContent(lastMessage.message, resolveMentions(lastMessage.mentionedJids, participants, getContact), (id) => resolveMessageIdentity(id, participants, getContact, true)) : [];
+                    const previewMessage = lastMessage ? splitMessageContent(lastMessage.message, resolveMentions(lastMessage.mentionedJids, participants, getContact), (id) => resolveMessageIdentity(id, participants, getContact, true), lastMessage.message, { groupMentions: lastMessage.groupMentions, mentionsEveryone: lastMessage.mentionsEveryone, resolveGroupMention: (groupJid) => resolveGroupMention(groupJid, complete) }) : [];
                     return <ChatRow key={chat.id} chat={chat} name={getChatName(chat)} avatar={contactId ? getContact(contactId)?.contactAvatar : undefined} senderName={senderName} previewMessage={previewMessage} isCurrent={chat.id === chatId} isHighlighted={index === highlightedIndex} blueTickEnabled={blueTickEnabled} setChatPinned={setChatPinned} setChatArchived={setChatArchived} loadCurrentChat={loadCurrentChat} />;
                   })}
                 </div>}

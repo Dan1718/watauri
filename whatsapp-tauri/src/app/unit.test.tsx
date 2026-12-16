@@ -7,13 +7,13 @@ import { fetchAttachment, sendBackendAttachment } from "./backend";
 import { messageQuery } from "./components/message-search";
 import ChatInfoPanel from "./components/tab-active-panel/chat-info-panel";
 import { composerMarks, findEmojiByShortcode, getEmojiShortcode, groupMembers, mentionField, mentionQuery, searchEmojiShortcodes, searchMembers, selectMember, serializeMentions } from "./components/tab-active-panel/composer-input";
-import { ContactHeader } from "./components/tab-active-panel/current-chat";
+import { ContactHeader, resolveMentionNavigation } from "./components/tab-active-panel/current-chat";
 import { previewBytes, saveZip, type Result } from "./components/tab-active-panel/media";
 import { canChange, canForward, forwardRecipients, toggleID } from "./components/tab-active-panel/message-actions";
 import { formatText, getMessageHref, MessageText, splitMessageContent, splitMessageText } from "./components/tab-active-panel/message-text";
 import { canReadConversation, CurrentChatContext, intersectsViewport, mergeMessages, ReadBatches, visibleUnreadIds } from "./context/current-chat-provider";
 import { ChatsContext, mergeChatUpdates, type Chat, type Contact, type Message } from "./context/providers";
-import { contactAliasKey, contactMatches, createContactLookup, resolveChatContact, resolveContactDisplayName, resolveMessageIdentity } from "./utils";
+import { contactAliasKey, contactMatches, createContactLookup, resolveChatContact, resolveContactDisplayName, resolveGroupMention, resolveMentions, resolveMessageIdentity } from "./utils";
 
 const originalFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = originalFetch; });
@@ -187,8 +187,123 @@ test("plain numeric text before a selected mention keeps its own label", () => {
   expect(parts[0]).toEqual({ type: "text", text: "@123" }); expect(parts.at(-1)).toMatchObject({ type: "mention", fallbackText: "@456", target: { name: "Maya" } });
 });
 test("pin previews preserve mention order across formatting without nesting buttons or links", () => {
-  const html = renderToStaticMarkup(<MessageText value="*@123* and @456 see https://example.com" mentionTargets={[{ jid: "123@lid", name: "Sam" }, { jid: "456@lid", name: "Kim" }]} />);
-  expect(html.replace(/<[^>]+>/g, "")).toBe("@Sam and @Kim see https://example.com"); expect(html).toContain("<strong>"); expect(html).not.toMatch(/<(button|a)\b/);
+  const html = renderToStaticMarkup(
+    <MessageText
+      value="*@123* in @120363430025782169@g.us with @456 and @all see https://example.com"
+      mentionTargets={[{ jid: "123@lid", name: "Sam" }, { jid: "456@lid", name: "Kim" }]}
+      groupMentions={[{ groupJid: "120363430025782169@g.us", groupSubject: "Core Team" }]}
+      mentionsEveryone
+    />,
+  );
+  expect(html.replace(/<[^>]+>/g, "")).toBe("@Sam in @Core Team with @Kim and @all see https://example.com");
+  expect(html).toContain("<strong>"); expect(html).not.toMatch(/<(button|a)\b/);
+});
+test("group mentions parse entire token without consuming user mentions and resolve local fallback", () => {
+  const mixed = splitMessageContent(
+    "@120363430025782169@g.us any idea? Ask @111 and @everyone",
+    [{ jid: "111@lid", name: "Alice" }],
+    undefined,
+    undefined,
+    { groupMentions: [{ groupJid: "120363430025782169@g.us", groupSubject: "Core Team" }], mentionsEveryone: true },
+  );
+  expect(mixed).toEqual([
+    { type: "groupMention", groupJid: "120363430025782169@g.us", name: "Core Team", fallbackText: "@120363430025782169@g.us", text: "@Core Team", isMember: false },
+    { type: "text", text: " any idea? Ask " },
+    { type: "mention", target: { jid: "111@lid", name: "Alice" }, fallbackText: "@111" },
+    { type: "text", text: " and " },
+    { type: "everyoneMention", text: "@everyone" },
+  ]);
+
+  const chats = [
+    { id: "120363430025782169@g.us", group: true, groupName: "Local Team", isMember: true } as Chat,
+    { id: "555@g.us", group: true, groupName: "555", isMember: true } as Chat,
+    { id: "777@g.us", group: true, groupName: "Departed Group", isMember: false } as Chat,
+  ];
+  const resolveGroup = (jid: string) => resolveGroupMention(jid, chats);
+  const legacy = splitMessageContent("@120363430025782169@g.us any idea?", undefined, undefined, undefined, { resolveGroupMention: resolveGroup });
+  expect(legacy).toEqual([
+    { type: "groupMention", groupJid: "120363430025782169@g.us", name: "Local Team", fallbackText: "@120363430025782169@g.us", text: "@Local Team", isMember: true },
+    { type: "text", text: " any idea?" },
+  ]);
+  // Numeric JID fallback on local chat does not override wire groupSubject.
+  const subjectWinsOverPlaceholder = splitMessageContent("@555@g.us", undefined, undefined, undefined, {
+    groupMentions: [{ groupJid: "555@g.us", groupSubject: "Wire Subject" }],
+    resolveGroupMention: resolveGroup,
+  });
+  expect(subjectWinsOverPlaceholder).toEqual([
+    { type: "groupMention", groupJid: "555@g.us", name: "Wire Subject", fallbackText: "@555@g.us", text: "@Wire Subject", isMember: true },
+  ]);
+  // Departed group prefers wire groupSubject over potentially stale local name, keeping local fallback when subject is absent.
+  expect(splitMessageContent("@777@g.us and @999@g.us", undefined, undefined, undefined, {
+    groupMentions: [{ groupJid: "777@g.us", groupSubject: "Fresh Wire Subject" }],
+    resolveGroupMention: resolveGroup,
+  })).toEqual([
+    { type: "groupMention", groupJid: "777@g.us", name: "Fresh Wire Subject", fallbackText: "@777@g.us", text: "@Fresh Wire Subject", isMember: false },
+    { type: "text", text: " and " },
+    { type: "text", text: "@999@g.us" },
+  ]);
+  expect(splitMessageContent("@777@g.us", undefined, undefined, undefined, { resolveGroupMention: resolveGroup })).toEqual([
+    { type: "groupMention", groupJid: "777@g.us", name: "Departed Group", fallbackText: "@777@g.us", text: "@Departed Group", isMember: false },
+  ]);
+
+  // Legacy mixed mentions filter group JIDs out of user-target list so user alignment is preserved.
+  const alice = contact({ id: "111@lid", displayName: "Alice" });
+  const userTargets = resolveMentions(["999@g.us", "111@lid"], [alice], () => undefined);
+  expect(userTargets).toEqual([{ jid: "111@lid", name: "Alice" }]);
+  expect(splitMessageContent("@999@g.us @111", userTargets, undefined, undefined, {
+    groupMentions: [{ groupJid: "999@g.us", groupSubject: "Alpha" }],
+  })).toEqual([
+    { type: "groupMention", groupJid: "999@g.us", name: "Alpha", fallbackText: "@999@g.us", text: "@Alpha", isMember: false },
+    { type: "text", text: " " },
+    { type: "mention", target: { jid: "111@lid", name: "Alice" }, fallbackText: "@111" },
+  ]);
+});
+test("everyone and all mentions require protocol flag and avoid false positives", () => {
+  const withoutFlag = splitMessageContent("Hello @everyone and @all", [{ jid: "1@lid", name: "Ada" }]);
+  expect(withoutFlag.some((p) => p.type === "everyoneMention")).toBe(false);
+
+  const withFlag = splitMessageContent("Hi @all, user@all.com @all.com @allergy @everyone2 @everyone!", undefined, undefined, undefined, { mentionsEveryone: true });
+  expect(withFlag.filter((p) => p.type === "everyoneMention").map((p) => p.text)).toEqual(["@all", "@everyone"]);
+  expect(withFlag.map((p) => (p.type === "mention" ? p.fallbackText : p.text)).join("")).toBe("Hi @all, user@all.com @all.com @allergy @everyone2 @everyone!");
+
+  // Numeric regex does not backtrack inside email/domain tokens, @123@g.us.com stays plain, and hello @all.com renders no link.
+  expect(splitMessageContent("@123@example.com @•••", [{ jid: "999@lid", name: "Bob" }])).toEqual([
+    { type: "text", text: "@123@example.com " },
+    { type: "mention", target: { jid: "999@lid", name: "Bob" }, fallbackText: "@•••" },
+  ]);
+  expect(splitMessageContent("@123@g.us.com", [{ jid: "999@lid", name: "Bob" }], undefined, undefined, {
+    groupMentions: [{ groupJid: "123@g.us", groupSubject: "Team" }],
+  })).toEqual([{ type: "text", text: "@123@g.us.com" }]);
+  const noLinkHtml = renderToStaticMarkup(<MessageText value="hello @all.com" mentionsEveryone onOpenMention={() => {}} />);
+  expect(noLinkHtml).not.toContain("<a ");
+  expect(noLinkHtml.replace(/<[^>]+>/g, "")).toBe("hello @all.com");
+});
+test("member group mentions open the group while non-members and group JIDs never route to direct contacts", () => {
+  const chats = [
+    { id: "member@g.us", group: true, groupName: "Members", unreadCount: 2, isMember: true } as Chat,
+    { id: "left@g.us", group: true, groupName: "Left", unreadCount: 0, isMember: false } as Chat,
+  ];
+  expect(resolveMentionNavigation("member@g.us", chats, undefined, () => undefined)).toEqual({ chatId: "member@g.us", page: 0, unreadCount: 2 });
+  expect(resolveMentionNavigation("left@g.us", chats, undefined, () => undefined)).toBeNull();
+  expect(resolveMentionNavigation("unknown@g.us", chats, undefined, () => undefined)).toBeNull();
+  expect(resolveMentions(["member@g.us"], [], () => ({ id: "member@g.us", displayName: "Wrong Direct", contactAvatar: "", statusMessage: "" }))).toEqual([]);
+
+  let opened = "";
+  const html = renderToStaticMarkup(
+    <MessageText
+      value="@member@g.us and @unknown@g.us and @everyone"
+      groupMentions={[{ groupJid: "member@g.us", groupSubject: "Members" }, { groupJid: "unknown@g.us", groupSubject: "External" }]}
+      mentionsEveryone
+      resolveGroupMention={(jid) => resolveGroupMention(jid, chats)}
+      onOpenMention={(jid) => { opened = jid; }}
+    />,
+  );
+  expect(opened).toBe("");
+  expect(html).toContain('aria-label="Open group Members"');
+  expect(html).not.toContain("Open group External");
+  expect(html).not.toContain("Open chat with");
+  expect(html).toContain(">@External</span>");
+  expect(html).toContain(">@everyone</span>");
 });
 test("styles can nest and editing preserves markers", () => {
   expect(renderFmt("*_~done~_*")).toContain("<strong><em><s>done</s></em></strong>"); expect(renderFmt("*hi*", true).replace(/<[^>]+>/g, "")).toBe("*hi*"); expect(renderFmt("*hi*").replace(/<[^>]+>/g, "")).toBe("hi");

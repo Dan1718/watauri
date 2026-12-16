@@ -1,7 +1,7 @@
 "use client";
 
 import { createContext, PropsWithChildren, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { API_BASE, BackendChat, BackendMessage, BackendUser, getBackendProfile, listBackendChats, listBackendContacts, loadGroupChat, saveReceiptPreference, setBackendChatArchived, setBackendChatMuted, setBackendChatPinned } from "../backend";
+import { API_BASE, BackendChat, BackendMessage, BackendUser, GroupMention, getBackendProfile, listBackendChats, listBackendContacts, loadGroupChat, saveReceiptPreference, setBackendChatArchived, setBackendChatMuted, setBackendChatPinned } from "../backend";
 import { contactAliasKey, contactMatches, createContactLookup, deepEqual, getDisplayNameFromJid, normalizeJid, resolveContactDisplayName, toMs, useRequiredContext } from "../utils";
 
 const TOP_TABS = ["chats", "status", "channels", "communities"];
@@ -135,11 +135,12 @@ export type ReactionType = { emoji: string; count: number };
 export type Message = {
   change?: BackendMessage["change"]; quote?: BackendMessage["quote"]; id: string; clientSendId?: string; contactId: string; message: string;
   timestamp: number | string; isSentFromUser: boolean; read?: boolean; unread?: boolean; sent?: boolean; delivered?: boolean; pending?: boolean;
-  ownReaction?: string; reactions?: ReactionType[]; mediaType?: string; attachmentName?: string; chatJid?: string; mentionedJids?: string[];
+  ownReaction?: string; reactions?: ReactionType[]; mediaType?: string; attachmentName?: string; chatJid?: string;
+  mentionedJids?: string[]; groupMentions?: GroupMention[]; mentionsEveryone?: boolean;
 };
 export type Chat = {
   id: string; contactId: string | string[]; groupName?: string; groupAvatar?: string; participants?: BackendUser[]; unreadCount: number; read: boolean;
-  group: boolean; favorite: boolean; archived: boolean; pinned: boolean; pinChangedAt?: number; muted: boolean; unreadReminder?: boolean; canSend: boolean; messages: Message[];
+  group: boolean; isMember?: boolean; favorite: boolean; archived: boolean; pinned: boolean; pinChangedAt?: number; muted: boolean; unreadReminder?: boolean; canSend: boolean; messages: Message[];
 };
 export type Chats = { complete: Chat[]; filtered: Chat[]; isLoading: boolean; error: string | null };
 export const ChatsContext = createContext<undefined | {
@@ -166,6 +167,7 @@ export function toMessage(m: BackendMessage, fallbackContactId: string): Message
     isSentFromUser: isFromMe, sent: m.status !== "pending", delivered: m.status === "delivered" || m.status === "read",
     read: isFromMe || m.unread === undefined ? m.status === "read" : !m.unread, unread: m.unread, pending: m.status === "pending",
     mediaType: m.mediaType, attachmentName: m.attachmentName, chatJid: m.chatJid, quote: m.quote, mentionedJids: m.mentionedJids ?? [],
+    groupMentions: revoked ? undefined : m.groupMentions, mentionsEveryone: revoked ? undefined : m.mentionsEveryone,
     ownReaction: revoked ? undefined : m.ownReaction, reactions: revoked ? undefined : groupReactions(m),
   };
 }
@@ -192,6 +194,7 @@ function toChat(chat: BackendChat): Chat {
     id: chat.id, contactId: chat.isGroup ? participants.map((p) => p.id) : directId,
     groupName: chat.name || (chat.isGroup ? getDisplayNameFromJid(chat.id) : undefined), groupAvatar: chat.avatar,
     participants, unreadCount: chat.unreadCount, read: chat.unreadCount === 0, group: chat.isGroup,
+    isMember: chat.isGroup ? (chat.isMember ?? !chat.groupMetadata?.isDeleted) : undefined,
     favorite: Boolean(chat.isStarred), archived: chat.isArchived, pinned: chat.isPinned, pinChangedAt: chat.pinChangedAt,
     muted: chat.isMuted, unreadReminder: chat.unreadReminder, canSend: chat.canSend,
     messages: chat.lastMessage ? [toMessage(chat.lastMessage, chat.isGroup ? "me" : directId)] : [],

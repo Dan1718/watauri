@@ -164,6 +164,8 @@ func attachMessageContext(m *waE2E.Message, q *Quote, mentions []string) {
 type messageChange struct {
 	ID, Kind, Text, Sender string
 	Mentions               []string
+	GroupMentions          []GroupMention
+	MentionsEveryone       bool
 	At                     int64
 	Own, CheckAuthor       bool
 }
@@ -182,7 +184,7 @@ func eventChange(e *events.Message) (messageChange, bool) {
 		if p.GetTimestampMS() > 0 {
 			c.At = p.GetTimestampMS()
 		}
-		m := p.GetEditedMessage()
+		m, _, _ := unwrapIncomingMessage(p.GetEditedMessage())
 		if m == nil {
 			return messageChange{}, false
 		}
@@ -191,7 +193,9 @@ func eventChange(e *events.Message) (messageChange, bool) {
 		} else if c.Text = cmp.Or(m.GetExtendedTextMessage().GetText(), m.GetConversation()); c.Text == "" {
 			return messageChange{}, false
 		}
-		c.Mentions = extractMentionedJIDs(m)
+		meta := extractMentionMetadata(m, e.SourceWebMsg)
+		c.Mentions, c.GroupMentions = meta.mentionedJIDs, meta.groupMentions
+		c.MentionsEveryone = meta.mentionsEveryone && e.Info.Chat.Server == types.GroupServer
 	default:
 		return messageChange{}, false
 	}
@@ -251,12 +255,13 @@ func applyPendingChanges(tx *sql.Tx, chat string) error {
 		r.exec("DELETE FROM pending_changes WHERE chat=? AND id=?", chat, c.ID)
 		rev := r.nextRev(1)
 		mentions, _ := json.Marshal(c.Mentions)
+		groupMentions, _ := encodeGroupMentions(c.GroupMentions)
 		args := []any{!c.CheckAuthor, c.Own, c.Own || !strings.HasSuffix(chat, "@g.us"), c.Sender, c.Sender, c.Sender}
 		var n int64
 		if c.Kind == "edit" {
-			n = r.affected(`UPDATE messages SET text=?,mentioned_jids=?,change_kind='edit',changed_at=?,revision=? WHERE chat_jid=? AND id=? AND change_kind IN ('','edit') AND changed_at<?`+author, append([]any{c.Text, string(mentions), c.At, rev, chat, c.ID, c.At}, args...)...)
+			n = r.affected(`UPDATE messages SET text=?,mentioned_jids=?,group_mentions=?,mentions_everyone=?,change_kind='edit',changed_at=?,revision=? WHERE chat_jid=? AND id=? AND change_kind IN ('','edit') AND changed_at<?`+author, append([]any{c.Text, string(mentions), groupMentions, c.MentionsEveryone, c.At, rev, chat, c.ID, c.At}, args...)...)
 		} else {
-			n = r.affected(`UPDATE messages SET text='',media_type='',attachment_name='',media_payload=NULL,quote='',mentioned_jids='[]',change_kind=?,changed_at=?,revision=? WHERE chat_jid=? AND id=? AND change_kind!='delete' AND change_kind!=?`+author, append([]any{c.Kind, c.At, rev, chat, c.ID, c.Kind}, args...)...)
+			n = r.affected(`UPDATE messages SET text='',media_type='',attachment_name='',media_payload=NULL,quote='',mentioned_jids='[]',group_mentions='[]',mentions_everyone=0,change_kind=?,changed_at=?,revision=? WHERE chat_jid=? AND id=? AND change_kind!='delete' AND change_kind!=?`+author, append([]any{c.Kind, c.At, rev, chat, c.ID, c.Kind}, args...)...)
 		}
 		if n == 0 {
 			continue
@@ -597,17 +602,20 @@ func handleForward(w http.ResponseWriter, r *http.Request, chat string) {
 
 type pinnedMessage struct {
 	Quote
-	MentionedJIDs []string `json:"mentionedJids"`
-	Expires       int64    `json:"expires"`
+	MentionedJIDs    []string       `json:"mentionedJids"`
+	GroupMentions    []GroupMention `json:"groupMentions,omitempty"`
+	MentionsEveryone bool           `json:"mentionsEveryone,omitempty"`
+	Expires          int64          `json:"expires"`
 }
 
 func (s *UserDataStore) activePins(ctx context.Context, chat string) ([]pinnedMessage, error) {
-	return queryRows(ctx, s.db, `SELECT p.message_id,COALESCE(m.sender_jid,''),COALESCE(m.text,''),COALESCE(m.media_type,''),COALESCE(m.is_from_me,0),COALESCE(m.mentioned_jids,'[]'),p.expires FROM message_pins p LEFT JOIN messages m ON m.chat_jid=p.chat_jid AND m.id=p.message_id WHERE COALESCE(m.change_kind,'') NOT IN ('delete','revoke') AND p.chat_jid=? AND p.expires>? ORDER BY p.changed DESC,p.message_id LIMIT 3`,
+	return queryRows(ctx, s.db, `SELECT p.message_id,COALESCE(m.sender_jid,''),COALESCE(m.text,''),COALESCE(m.media_type,''),COALESCE(m.is_from_me,0),COALESCE(m.mentioned_jids,'[]'),COALESCE(m.group_mentions,'[]'),COALESCE(m.mentions_everyone,0),p.expires FROM message_pins p LEFT JOIN messages m ON m.chat_jid=p.chat_jid AND m.id=p.message_id WHERE COALESCE(m.change_kind,'') NOT IN ('delete','revoke') AND p.chat_jid=? AND p.expires>? ORDER BY p.changed DESC,p.message_id LIMIT 3`,
 		func(r *sql.Rows) (pinnedMessage, error) {
 			var p pinnedMessage
-			var mentions string
-			err := r.Scan(&p.ID, &p.SenderID, &p.Text, &p.MediaType, &p.FromMe, &mentions, &p.Expires)
+			var mentions, groupMentions string
+			err := r.Scan(&p.ID, &p.SenderID, &p.Text, &p.MediaType, &p.FromMe, &mentions, &groupMentions, &p.MentionsEveryone, &p.Expires)
 			p.MentionedJIDs = decodeMentionedJIDs(mentions)
+			p.GroupMentions = decodeGroupMentions(groupMentions)
 			return p, err
 		}, chat, time.Now().UnixMilli())
 }

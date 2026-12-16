@@ -2,19 +2,21 @@ export const API_BASE = "http://localhost:8090";
 
 export type BackendUser = { id: string; name?: string; pushName?: string; avatar?: string; status?: string; phoneNumber?: string; phoneJid?: string; lidJid?: string; isSaved?: boolean; rank?: number };
 export type BackendProfile = { id: string; pushName: string };
+export type GroupMention = { groupJid: string; groupSubject?: string };
 export type Quote = { id: string; senderId: string; text: string; mediaType?: string; isFromMe?: boolean };
-export type Pin = Quote & { expires: number; mentionedJids?: string[] };
+export type Pin = Quote & { expires: number; mentionedJids?: string[]; groupMentions?: GroupMention[]; mentionsEveryone?: boolean };
 export type BackendMessage = {
   change?: "edit" | "delete" | "revoke"; ownReaction?: string; reactions?: { emoji: string; senderId: string; timestamp: number }[];
   quote?: Quote; id: string; clientSendId?: string; senderId: string; text: string; timestamp: string;
   status: "pending" | "received" | "sent" | "delivered" | "read"; mediaType?: string; attachmentName?: string;
-  chatJid?: string; isFromMe?: boolean; unread?: boolean; mentionedJids?: string[];
+  chatJid?: string; isFromMe?: boolean; unread?: boolean; mentionedJids?: string[]; groupMentions?: GroupMention[]; mentionsEveryone?: boolean;
 };
 export type MessagePage = { messages: BackendMessage[]; anchorMessageId?: string; nextCursor: string | null; latestCursor: string | null; newerCursor?: string | null; hasMore: boolean };
 export type MessagePageOptions = { before?: string; after?: string; anchor?: "oldestUnread" | `message:${string}`; limit?: number; signal?: AbortSignal };
 export type BackendChat = {
-  id: string; participants?: BackendUser[] | null; lastMessage?: BackendMessage; unreadCount: number; isGroup: boolean; name?: string;
+  id: string; participants?: BackendUser[] | null; lastMessage?: BackendMessage; unreadCount: number; isGroup: boolean; isMember?: boolean; name?: string;
   avatar?: string; isArchived: boolean; canSend: boolean; isPinned: boolean; pinChangedAt?: number; isMuted: boolean; unreadReminder?: boolean; isStarred?: boolean;
+  groupMetadata?: { isDeleted?: boolean };
 };
 export type AttachmentMetadata = { size: number; mime: string; thumbnail: string | null };
 export type ForwardResult = { recipient: string; failed: string[] };

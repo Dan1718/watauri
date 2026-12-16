@@ -1,4 +1,4 @@
-import { FormEvent, memo, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, memo, type ReactNode, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowDownIcon, CalendarBlankIcon, CameraIcon, CaretDownIcon, ChartBarHorizontalIcon, ClockCounterClockwiseIcon, DotsThreeVerticalIcon, ImagesIcon, InfoIcon, MagnifyingGlassIcon, MicrophoneIcon, PaperclipIcon, PaperPlaneRightIcon, PauseIcon, PlayIcon, PlusCircleIcon, PlusIcon, RecordIcon, TrashIcon, UserIcon, VideoCameraIcon, XIcon } from "@phosphor-icons/react";
 import { isTauri } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -7,8 +7,9 @@ import dayjs from "dayjs";
 import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 import { sendBackendAttachment } from "@/app/backend";
 import { isUnreadInbound, useCurrentChat, useViewportReadMarking, useViewportScrollerRef } from "@/app/context/current-chat-provider";
-import { type Message, useChats, useContacts, useProfile } from "@/app/context/providers";
-import { findDirectChat, findParticipant, normalizeJid, openPopover, resolveContactDisplayName, resolveMentions, resolveMessageIdentity } from "@/app/utils";
+import { type CurrentChatData } from "@/app/context/current-chat-provider";
+import { type Chat, ChatsContext, type Contact, type Message, useChats, useContacts, useProfile } from "@/app/context/providers";
+import { findDirectChat, findParticipant, normalizeJid, openPopover, resolveContactDisplayName, resolveGroupMention, resolveMentions, resolveMessageIdentity } from "@/app/utils";
 import { ChatSearch } from "../message-search";
 import { Profile } from "../ui";
 import ChatInfoPanel from "./chat-info-panel";
@@ -17,6 +18,7 @@ import { MediaSelection } from "./media";
 import { MessageActions, MessageRow, QuotePreview, useActions } from "./message-actions";
 
 const INITIAL_ITEM_INDEX = 1_000_000;
+const EMPTY_CHATS: Chat[] = [];
 const messageDay = (ts: Message["timestamp"]) => (typeof ts === "number" ? dayjs.unix(ts) : dayjs(ts));
 const isSameDay = (a: Message["timestamp"], b: Message["timestamp"]) => messageDay(a).format("YYYY-MM-DD") === messageDay(b).format("YYYY-MM-DD");
 
@@ -58,10 +60,13 @@ function DatePill({ timestamp, floating = false }: { timestamp: Message["timesta
 
 export const MessageList = memo(function MessageList({ blueTickEnabled = true, scrollToBottomRequest = 0, onOpenMention = () => {} }: { blueTickEnabled?: boolean; scrollToBottomRequest?: number; onOpenMention?: (jid: string) => void }) {
   const { getContact } = useContacts();
+  const chatsContext = useContext(ChatsContext);
+  const completeChats = chatsContext?.chats.complete ?? EMPTY_CHATS;
   const { chatId: activeChatId, messages, group, isLoading, error, hasMoreMessages, hasNewerMessages, loadNewerMessages, loadOlderMessages, loadLatestMessages, unreadCount, unreadAnchorMessageId, markVisibleMessagesRead } = useCurrentChat();
   const chatId = activeChatId!, contacts = group?.contacts, isGroup = Boolean(group);
   const mentionIdentities = useMemo(() => Object.values(contacts ?? {}).filter((c) => c !== undefined), [contacts]);
   const resolveLegacyMention = useCallback((id: string) => resolveMessageIdentity(id, mentionIdentities, getContact, true), [mentionIdentities, getContact]);
+  const resolveGroup = useCallback((groupJid: string) => resolveGroupMention(groupJid, completeChats), [completeChats]);
   const openingUnread = useRef(unreadCount).current;
   const [openingPositioned, setOpeningPositioned] = useState(false), [jumpingToLatest, setJumpingToLatest] = useState(false);
   const [isAtBottom, setIsAtBottom] = useState(true), [isScrolling, setIsScrolling] = useState(false);
@@ -159,7 +164,7 @@ export const MessageList = memo(function MessageList({ blueTickEnabled = true, s
               {startsNewDay && <DatePill timestamp={message.timestamp} />}
               {index === unreadMarkerIndex && <div data-unread-marker="true" className="flex w-full items-center gap-2 px-4 py-3 text-[11px] font-medium text-[#00a884]"><span className="h-px flex-1 bg-[#00a884]/50" /><span>New</span><span className="h-px flex-1 bg-[#00a884]/50" /></div>}
               <MessageRow message={message} isGroup={isGroup} senderName={contact?.displayName ?? resolveContactDisplayName({ jid: message.contactId })}
-                senderAvatar={contact?.contactAvatar} mentionTargets={mentionTargets} resolveLegacyMention={resolveLegacyMention}
+                senderAvatar={contact?.contactAvatar} mentionTargets={mentionTargets} resolveLegacyMention={resolveLegacyMention} resolveGroupMention={resolveGroup}
                 onOpenMention={onOpenMention} showSender={startsGroup} compact={compact} isLast={index === messages.length - 1} blueTickEnabled={blueTickEnabled} />
             </>
           );
@@ -290,6 +295,26 @@ function Composer({ chatId, sendMessage, canUseWhatsApp, onSent }: { chatId: str
   );
 }
 
+export function resolveMentionNavigation(
+  jid: string,
+  complete: Chat[],
+  groupContacts: Record<string, Contact | undefined> | undefined,
+  getContact: (jid: string) => Contact | undefined,
+): Partial<CurrentChatData> | null {
+  const normalized = normalizeJid(jid);
+  if (normalized.endsWith("@g.us")) {
+    const targetGroup = complete.find((c) => normalizeJid(c.id).toLowerCase() === normalized.toLowerCase() && c.group && c.isMember !== false);
+    return targetGroup ? { chatId: targetGroup.id, page: 0, unreadCount: targetGroup.unreadCount } : null;
+  }
+  const members = Object.values(groupContacts ?? {}).filter((c) => c !== undefined);
+  const mentioned = findParticipant(members, [normalized]) ?? getContact(jid);
+  const directChat = findDirectChat(complete, jid, mentioned), targetJid = mentioned?.phoneJid || jid;
+  return {
+    chatId: directChat?.id ?? targetJid, page: 0, unreadCount: directChat?.unreadCount ?? 0, group: null,
+    contact: mentioned ?? { id: targetJid, displayName: resolveContactDisplayName({ jid: targetJid }), contactAvatar: "", statusMessage: "" },
+  };
+}
+
 const ComposerSlot = ({ children }: { children: ReactNode }) => <div className={useActions()?.selection ? "hidden" : "contents"}>{children}</div>;
 
 export default function CurrentChat() {
@@ -297,10 +322,8 @@ export default function CurrentChat() {
   const chat = useCurrentChat(), { chats: { complete } } = useChats(), { profile: { blueTickEnabled, id: userId } } = useProfile(), { getContact } = useContacts();
 
   const openMentionedChat = useCallback((jid: string) => {
-    const members = Object.values(chat.group?.contacts ?? {}).filter((c) => c !== undefined);
-    const mentioned = findParticipant(members, [normalizeJid(jid)]) ?? getContact(jid);
-    const directChat = findDirectChat(complete, jid, mentioned), targetJid = mentioned?.phoneJid || jid;
-    chat.loadCurrentChat({ chatId: directChat?.id ?? targetJid, page: 0, unreadCount: directChat?.unreadCount ?? 0, group: null, contact: mentioned ?? { id: targetJid, displayName: resolveContactDisplayName({ jid: targetJid }), contactAvatar: "", statusMessage: "" } });
+    const next = resolveMentionNavigation(jid, complete, chat.group?.contacts, getContact);
+    if (next) chat.loadCurrentChat(next);
   }, [complete, chat, getContact]);
 
   useEffect(() => {

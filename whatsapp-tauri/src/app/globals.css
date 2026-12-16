@@ -1,236 +1,45 @@
 @import "tailwindcss";
-
 @theme {
-  --color-panel: #161717;
-  --color-rail: #1d1f1f;
-  --color-raised: #242626;
-  --color-selected: #2e2f2f;
-  --color-incoming: #242626;
-  --color-outgoing: #144d37;
-  --color-accent: #21c063;
-  --color-secondary: #abacac;
-  --color-receipt: #53bdeb;
+  --color-panel: #161717; --color-rail: #1d1f1f; --color-raised: #242626; --color-selected: #2e2f2f;
+  --color-incoming: #242626; --color-outgoing: #144d37; --color-accent: #21c063; --color-secondary: #abacac; --color-receipt: #53bdeb;
 }
-
-:root {
-  color-scheme: dark;
-  --hover-background: var(--color-selected);
-}
-
-* {
-  box-sizing: border-box;
-}
-
-html, body {
-  height: 100vh;
-  width: 100vw;
-  overflow: hidden;
-}
-
-body {
-  margin: 0;
-  font-family: "Segoe UI", Roboto, system-ui, sans-serif;
-  background: var(--color-panel);
-}
-
+:root { color-scheme: dark; --hover-background: var(--color-selected); }
+html, body { height: 100vh; width: 100vw; overflow: hidden; }
+body { font-family: "Segoe UI", Roboto, system-ui, sans-serif; background: var(--color-panel); }
 @layer base {
-  :where(button:enabled, [role="button"], a) {
-    cursor: pointer;
-  }
-
-  :where(button:enabled, [role="button"]):hover {
-    background-color: var(--hover-background);
-  }
+  :where(button:enabled, [role="button"], a) { cursor: pointer; }
+  :where(button:enabled, [role="button"]):hover { background-color: var(--hover-background); }
 }
-
-button:focus-visible, [role="separator"]:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: -2px;
+button:focus-visible, [role="separator"]:focus-visible { outline: 2px solid var(--color-accent); outline-offset: -2px; }
+.message-start {
+  &::before { content: ""; position: absolute; top: 0; width: 9px; height: 12px; background-color: inherit; clip-path: path("M9 0H1.6Q-0.5 0 0.8 2L9 12Z"); }
+  &.bg-incoming { border-top-left-radius: 0; &::before { left: -8px; } }
+  &.bg-outgoing { border-top-right-radius: 0; &::before { right: -8px; transform: scaleX(-1); } }
 }
-
-.message-start::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  width: 9px;
-  height: 12px;
-  background-color: inherit;
-  clip-path: path("M9 0H1.6Q-0.5 0 0.8 2L9 12Z");
-}
-
-.message-start.bg-incoming {
-  border-top-left-radius: 0;
-  &::before { left: -8px; }
-}
-
-.message-start.bg-outgoing {
-  border-top-right-radius: 0;
-  &::before { right: -8px; transform: scaleX(-1); }
-}
-
-button.green-action:not(:disabled):hover {
-  background-color: transparent;
-}
-
-button.media-filter-action:not(:disabled):hover {
-  background-color: transparent;
-}
-
-button.selected-filter:not(:disabled):hover {
-  background-color: #11442f;
-}
-
-.chat-info-action[aria-pressed="true"]:hover {
-  background-color: #34d399;
-}
-
-.composer-action-button:not(:disabled):hover {
-  background-color: var(--hover-background);
-}
-
-.composer-action-button.is-send,
-.composer-action-button.is-send:not(:disabled):hover {
-  background-color: var(--color-accent);
-  color: #081c15;
-}
-
 .voice-recording-pill {
-  position: relative;
-  overflow: visible;
-  border-color: transparent;
-  transition: border-color 300ms ease;
+  position: relative; overflow: visible; border-color: transparent; transition: border-color 300ms ease;
+  &::before { position: absolute; inset: -4px; border: 6px solid var(--color-accent); border-radius: inherit; content: ""; filter: blur(12px); opacity: 0; pointer-events: none; transition: opacity 300ms ease; }
+  &.is-recording { border-color: var(--color-accent); animation: voice-border 300ms ease both; &::before { opacity: 0.3; animation: voice-ring 300ms ease both; } }
+  &.is-paused { animation: voice-border 300ms ease reverse both; &::before { animation: voice-ring 300ms ease reverse both; } }
 }
-
-.voice-recording-pill.is-recording {
-  border-color: var(--color-accent);
-  animation: voice-border-in 300ms ease both;
-}
-
-.voice-recording-pill.is-paused {
-  animation: voice-border-out 300ms ease both;
-}
-
-.voice-recording-pill::before {
-  position: absolute;
-  inset: -4px;
-  border: 6px solid var(--color-accent);
-  border-radius: inherit;
-  content: "";
-  filter: blur(12px);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 300ms ease;
-}
-
-.voice-recording-pill.is-recording::before {
-  opacity: 0.30;
-  animation: voice-ring-in 300ms ease both;
-}
-
-.voice-recording-pill.is-paused::before {
-  animation: voice-ring-out 300ms ease both;
-}
-
-.voice-discard-button:hover {
-  clip-path: circle();
-}
-
-.voice-wave {
-  height: 16px;
-  background: radial-gradient(circle, rgba(255, 255, 255, 0.48) 1px, transparent 1.5px) 0 50% / 5px 5px repeat-x;
-  animation: voice-wave 0.8s linear infinite;
-}
-
-.voice-playback-track::before {
-  display: block;
-  width: 100%;
-  height: 100%;
-  content: "";
-  background: #00a884;
-  transform: translateX(-100%);
-}
-
-.voice-playback-track.is-playing::before {
-  animation: voice-playback 3s linear infinite;
-}
-
-@keyframes voice-wave {
-  to { background-position-x: -20px; }
-}
-
-@keyframes voice-ring-in {
-  from { opacity: 0; }
-  to { opacity: 0.30; }
-}
-
-@keyframes voice-border-in {
-  from { border-color: transparent; }
-  to { border-color: var(--color-accent); }
-}
-
-@keyframes voice-border-out {
-  from { border-color: var(--color-accent); }
-  to { border-color: transparent; }
-}
-
-@keyframes voice-ring-out {
-  from { opacity: 0.30; }
-  to { opacity: 0; }
-}
-
-@keyframes voice-playback {
-  to { transform: translateX(0); }
-}
-
+.voice-discard-button:hover { clip-path: circle(); }
+.voice-wave { height: 16px; background: radial-gradient(circle, rgba(255, 255, 255, 0.48) 1px, transparent 1.5px) 0 50% / 5px 5px repeat-x; animation: voice-wave 0.8s linear infinite; }
+.voice-playback-track::before { display: block; width: 100%; height: 100%; content: ""; background: #00a884; transform: translateX(-100%); }
+.voice-playback-track.is-playing::before { animation: voice-playback 3s linear infinite; }
+@keyframes voice-wave { to { background-position-x: -20px; } }
+@keyframes voice-ring { from { opacity: 0; } to { opacity: 0.3; } }
+@keyframes voice-border { from { border-color: transparent; } to { border-color: var(--color-accent); } }
+@keyframes voice-playback { to { transform: translateX(0); } }
 @media (prefers-reduced-motion: reduce) {
-  .voice-wave,
-  .voice-recording-pill.is-recording,
-  .voice-recording-pill.is-recording::before,
-  .voice-recording-pill.is-paused,
-  .voice-recording-pill.is-paused::before,
-  .voice-playback-track.is-playing::before {
-    animation: none;
-  }
+  .voice-wave, .voice-recording-pill.is-recording, .voice-recording-pill.is-recording::before,
+  .voice-recording-pill.is-paused, .voice-recording-pill.is-paused::before, .voice-playback-track.is-playing::before { animation: none; }
 }
-
-* {
-  scrollbar-color: rgba(255, 255, 255, 0.14) transparent;
-  scrollbar-width: thin;
-}
-
-*::-webkit-scrollbar {
-  height: 6px;
-  width: 6px;
-}
-
-*::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-*::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.12);
-  border-radius: 999px;
-}
-
-*:hover::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.22);
-}
-
-.scrollbar-hide {
-  scrollbar-width: none; /* Firefox */
-  -ms-overflow-style: none; /* IE and Edge */
-}
-
-.scrollbar-hide::-webkit-scrollbar {
-  display: none; /* Chrome, Safari, and Opera */
-}
-
+* { scrollbar-color: rgba(255, 255, 255, 0.14) transparent; scrollbar-width: thin; }
+*::-webkit-scrollbar { height: 6px; width: 6px; }
+*::-webkit-scrollbar-track { background: transparent; }
+*::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.12); border-radius: 999px; }
+*:hover::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.22); }
 @media (prefers-reduced-motion: no-preference) {
-  @keyframes sync-sweep {
-    from { transform: translateX(0); }
-    to { transform: translateX(200%); }
-  }
-  .sync-indeterminate {
-    animation: sync-sweep 1.4s ease-in-out infinite alternate;
-  }
+  @keyframes sync-sweep { from { transform: translateX(0); } to { transform: translateX(200%); } }
+  .sync-indeterminate { animation: sync-sweep 1.4s ease-in-out infinite alternate; }
 }

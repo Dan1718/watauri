@@ -1,9 +1,0 @@
-{
-  "version": "1",
-  "name": "whatsapp-tauri API",
-  "type": "collection",
-  "ignore": [],
-  "vars": {
-    "base_url": "http://localhost:8090"
-  }
-}

@@ -5,7 +5,7 @@ import data from "@emoji-mart/data/sets/15/native.json";
 import { SmileyIcon } from "@phosphor-icons/react";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CurrentChatContacts } from "../../context/current-chat-provider";
-import { normalizeJid, resolveContactDisplayName } from "../../utils";
+import { isImeEvent, isPlainKey, normalizeJid, resolveContactDisplayName } from "../../utils";
 import { Profile } from "../ui";
 import { codeBlocks, inlineTokens, linePrefix } from "./message-text";
 
@@ -150,7 +150,7 @@ export function EmojiPicker({ id, onSelect, onDismiss, inline }: { inline?: bool
       if (disposed) return;
       const picker = new Picker({ data, set: "native", theme: "dark", autoFocus: true, skinTonePosition: "search", onEmojiSelect: ({ native }: { native: string }) => callbacks.current.onSelect(native) }) as unknown as HTMLElement;
       picker.style.cssText = "height: min(400px, calc(100dvh - 130px)); width: 100%; --rgb-accent: 0, 168, 132;";
-      picker.shadowRoot?.addEventListener("keydown", (e) => { const ke = e as KeyboardEvent; if (ke.key === "Escape" && !ke.isComposing) { ke.preventDefault(); ke.stopPropagation(); callbacks.current.onDismiss(); } }, true);
+      picker.shadowRoot?.addEventListener("keydown", (e) => { const ke = e as KeyboardEvent; if (ke.key === "Escape" && !isImeEvent(ke) && isPlainKey(ke)) { ke.preventDefault(); ke.stopPropagation(); callbacks.current.onDismiss(); } }, true);
       parent.appendChild(picker);
     }).catch(() => { if (!disposed) setFailed(true); });
     return () => { disposed = true; parent.replaceChildren(); };
@@ -193,11 +193,11 @@ export default function ComposerInput({ value, onChange, members, self, readOnly
   };
   const dismissPicker = () => { setPickerOpen(false); input.current?.focus(); };
   const handleKeyDown = (event: KeyboardEvent) => {
-    if (event.isComposing || (!member && !selected)) return;
-    const count = member ? matches.length : suggestions.length, mod = event.ctrlKey || event.metaKey || event.altKey || event.shiftKey;
-    if ((event.key === "ArrowDown" || event.key === "ArrowUp") && !mod) { event.preventDefault(); setActive((active + (event.key === "ArrowDown" ? 1 : -1) + count) % count); }
+    if (isImeEvent(event) || (!member && !selected) || !isPlainKey(event)) return;
+    const count = member ? matches.length : suggestions.length;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); setActive((active + (event.key === "ArrowDown" ? 1 : -1) + count) % count); }
     else if (event.key === "Escape") { event.preventDefault(); setDismissed(true); }
-    else if ((event.key === "Enter" || event.key === "Tab") && !mod) { event.preventDefault(); if (member) chooseMember(active); else if (token && selected) insertEmoji(selected.native, token.start, token.end); }
+    else if (event.key === "Enter" || event.key === "Tab") { event.preventDefault(); if (member) chooseMember(active); else if (token && selected) insertEmoji(selected.native, token.start, token.end); }
   };
   const callbacks = useRef({ onChange, handleKeyDown });
   callbacks.current = { onChange, handleKeyDown };
@@ -208,7 +208,7 @@ export default function ComposerInput({ value, onChange, members, self, readOnly
       keymap.of([{ key: "Mod-b", run: toggleStyle("*") }, { key: "Mod-i", run: toggleStyle("_") }, { key: "Mod-Shift-x", run: toggleStyle("~") }, { key: "Mod-Shift-m", run: toggleStyle("```") }, ...historyKeymap]),
       Prec.highest(EditorView.domEventHandlers({
         keydown(event, view) {
-          if (event.isComposing || view.composing || event.keyCode === 229) return false;
+          if (isImeEvent(event) || view.composing) return false;
           callbacks.current.handleKeyDown(event);
           if (event.defaultPrevented) return true;
           if (event.key !== "Enter") return false;
@@ -259,7 +259,7 @@ export default function ComposerInput({ value, onChange, members, self, readOnly
       ? { label: "Emoji suggestions", cls: "mb-2 max-w-80 border-white/10 bg-[#202223]", items: suggestions.map(({ shortcode, native }) => ({ key: shortcode, pad: "py-1.5", onSelect: () => insertEmoji(native, token.start, token.end), body: <><span className="text-xl" aria-hidden="true">{native}</span><span className="truncate">:{shortcode}:</span></> })) } : null;
 
   return (
-    <div ref={wrapper} className="relative min-w-0 flex-1" onKeyDownCapture={(e) => { if (pickerOpen && e.key === "Escape" && !e.defaultPrevented) { e.preventDefault(); e.stopPropagation(); dismissPicker(); } }}>
+    <div ref={wrapper} className="relative min-w-0 flex-1" onKeyDownCapture={(e) => { if (pickerOpen && e.key === "Escape" && !e.defaultPrevented && !isImeEvent(e.nativeEvent) && isPlainKey(e.nativeEvent)) { e.preventDefault(); e.stopPropagation(); dismissPicker(); } }}>
       <div ref={host} className="min-w-0 pl-12 pr-3" />
       <button type="button" aria-label={pickerOpen ? "Close emoji picker" : "Open emoji picker"} disabled={readOnly} aria-haspopup="dialog" aria-expanded={pickerOpen} aria-controls={pickerOpen ? pickerId : undefined}
         className={`absolute left-1 bottom-1.5 grid size-8 cursor-pointer place-items-center rounded-full hover:text-[#00a884] focus-visible:outline-[#00a884] ${pickerOpen ? "text-[#00a884]" : "text-white"}`}

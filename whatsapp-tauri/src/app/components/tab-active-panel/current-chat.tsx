@@ -1,4 +1,4 @@
-import { FormEvent, memo, type ReactNode, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, memo, type ReactNode, type RefObject, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowDownIcon, CalendarBlankIcon, CameraIcon, CaretDownIcon, ChartBarHorizontalIcon, ClockCounterClockwiseIcon, DotsThreeVerticalIcon, ImagesIcon, InfoIcon, MagnifyingGlassIcon, MicrophoneIcon, PaperclipIcon, PaperPlaneRightIcon, PauseIcon, PlayIcon, PlusCircleIcon, PlusIcon, RecordIcon, TrashIcon, UserIcon, VideoCameraIcon, XIcon } from "@phosphor-icons/react";
 import { isTauri } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -8,8 +8,8 @@ import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 import { sendBackendAttachment } from "@/app/backend";
 import { isUnreadInbound, useCurrentChat, useViewportReadMarking, useViewportScrollerRef } from "@/app/context/current-chat-provider";
 import { type CurrentChatData } from "@/app/context/current-chat-provider";
-import { type Chat, ChatsContext, type Contact, type Message, useChats, useContacts, useProfile } from "@/app/context/providers";
-import { findDirectChat, findParticipant, normalizeJid, openPopover, resolveContactDisplayName, resolveGroupMention, resolveMentions, resolveMessageIdentity } from "@/app/utils";
+import { type Chat, ChatsContext, type Contact, type Message, TabContext, useChats, useContacts, useProfile } from "@/app/context/providers";
+import { findDirectChat, findParticipant, hasOpenModalOrMenu, hasOpenOverlay, isCtrlOnly, isImeEvent, isOverlayTarget, isPlainKey, isTextEntryTarget, normalizeJid, openPopover, resolveContactDisplayName, resolveGroupMention, resolveMentions, resolveMessageIdentity, restoreFocus } from "@/app/utils";
 import { ChatSearch } from "../message-search";
 import { Profile } from "../ui";
 import ChatInfoPanel from "./chat-info-panel";
@@ -23,12 +23,13 @@ const messageDay = (ts: Message["timestamp"]) => (typeof ts === "number" ? dayjs
 const isSameDay = (a: Message["timestamp"], b: Message["timestamp"]) => messageDay(a).format("YYYY-MM-DD") === messageDay(b).format("YYYY-MM-DD");
 
 export function isJumpToLatestShortcut(event: KeyboardEvent) {
-  if (event.defaultPrevented || event.isComposing || event.repeat || !event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || event.key !== "ArrowDown") return false;
-  if (document.querySelector('dialog[open], [role="menu"]:popover-open')) return false;
-  return !(event.target instanceof Element && event.target.closest('[role="menu"], [role="dialog"], [aria-modal="true"]'));
+  if (event.defaultPrevented || isImeEvent(event) || event.repeat || !isCtrlOnly(event) || event.key !== "ArrowDown") return false;
+  if (hasOpenOverlay() || isOverlayTarget(event.target) || isTextEntryTarget(event.target)) return false;
+  if (document.querySelector('aside[aria-label="Search in chat"], aside[aria-label="Contact info"], aside[aria-label="Group info"]')) return false;
+  return true;
 }
 
-export function ContactHeader({ infoOpen, onToggleInfo, onSelectMedia, onSearch, searching }: { onSearch?: () => void; searching?: boolean; onSelectMedia?: () => void; infoOpen: boolean; onToggleInfo: () => void }) {
+export function ContactHeader({ infoOpen, onToggleInfo, onSelectMedia, onSearch, searching, searchBtnRef, infoBtnRef }: { onSearch?: () => void; searching?: boolean; onSelectMedia?: () => void; infoOpen: boolean; onToggleInfo: () => void; searchBtnRef?: RefObject<HTMLButtonElement | null>; infoBtnRef?: RefObject<HTMLButtonElement | null> }) {
   const menu = useRef<HTMLDivElement>(null), { contact, group } = useCurrentChat();
   const members = group ? Object.entries(group.contacts).map(([jid, m]) => m?.displayName ?? resolveContactDisplayName({ jid })).join(", ") : "";
   return (
@@ -39,8 +40,8 @@ export function ContactHeader({ infoOpen, onToggleInfo, onSelectMedia, onSearch,
       </div>
       <section className="flex shrink-0 items-center justify-end gap-2">
         <button type="button" aria-label="Video call" className="flex cursor-pointer items-center gap-1 rounded-full p-2 text-white hover:bg-[#343535]"><VideoCameraIcon className="size-5" weight="bold" /><CaretDownIcon className="size-5" weight="bold" /></button>
-        {onSearch && <button type="button" aria-label="Search in chat" aria-expanded={searching} onClick={onSearch} className="rounded-full p-2 text-white hover:bg-white/10 aria-expanded:text-accent"><MagnifyingGlassIcon className="size-5" weight="bold" /></button>}
-        <button type="button" onClick={onToggleInfo} aria-pressed={infoOpen} aria-label={`${infoOpen ? "Close" : "Open"} ${group ? "group" : "contact"} info`}
+        {onSearch && <button ref={searchBtnRef} type="button" aria-label="Search in chat" aria-expanded={searching} onClick={onSearch} className="rounded-full p-2 text-white hover:bg-white/10 aria-expanded:text-accent"><MagnifyingGlassIcon className="size-5" weight="bold" /></button>}
+        <button ref={infoBtnRef} type="button" onClick={onToggleInfo} aria-pressed={infoOpen} aria-label={`${infoOpen ? "Close" : "Open"} ${group ? "group" : "contact"} info`}
           className={`flex cursor-pointer rounded-full p-2 transition-colors focus-visible:outline-2 focus-visible:outline-emerald-400 ${infoOpen ? "text-emerald-400" : "text-white hover:text-white/70"}`}><InfoIcon className="size-5" weight="bold" /></button>
         {onSelectMedia && <>
           <button type="button" aria-label="Chat options" aria-haspopup="menu" className="rounded-full p-2 text-white hover:bg-white/10" onClick={(e) => openPopover(menu.current, e.currentTarget, { toggle: true })}><DotsThreeVerticalIcon size={22} weight="bold" /></button>
@@ -111,11 +112,17 @@ export const MessageList = memo(function MessageList({ blueTickEnabled = true, s
     const frame = requestAnimationFrame(() => { virtuosoRef.current?.scrollToIndex({ index: "LAST", align: "end", behavior: "auto" }); setJumpingToLatest(false); });
     return () => cancelAnimationFrame(frame);
   }, [jumpingToLatest, isLoading, error, hasNewerMessages, messages.length]);
+  const selectedTab = useContext(TabContext)?.selectedTab, isChatTabActive = !selectedTab || selectedTab === "chats" || selectedTab === "archived";
   const jumpToLatest = useCallback(() => {
     if (jumpingToLatest || isLoading || (!messages.length && !hasNewerMessages)) return;
     setJumpingToLatest(true); if (hasNewerMessages) void loadLatestMessages();
   }, [hasNewerMessages, isLoading, jumpingToLatest, loadLatestMessages, messages.length]);
-  useEffect(() => { const onKey = (e: KeyboardEvent) => { if (isJumpToLatestShortcut(e)) { e.preventDefault(); jumpToLatest(); } }; document.addEventListener("keydown", onKey); return () => document.removeEventListener("keydown", onKey); }, [jumpToLatest]);
+  useEffect(() => {
+    if (!isChatTabActive) return;
+    const onKey = (e: KeyboardEvent) => { if (isJumpToLatestShortcut(e)) { e.preventDefault(); jumpToLatest(); } };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [isChatTabActive, jumpToLatest]);
   useLayoutEffect(() => {
     if (openingPositioned || openingUnread === 0 || !messages.length || isLoading) return;
     if (oldestUnreadIndex >= 0) virtuosoRef.current?.scrollToIndex({ index: oldestUnreadIndex, align: "center" });
@@ -253,7 +260,7 @@ function Composer({ chatId, sendMessage, canUseWhatsApp, onSent }: { chatId: str
   return (
     <form className="z-30 mx-3 my-2 flex w-[calc(100%-1.5rem)] flex-wrap items-end gap-y-1 rounded-[28px] bg-raised p-1.5 shadow-sm" onSubmit={handleSubmit}>
       <input hidden type="file" ref={fileInput} onChange={(e) => { const file = e.currentTarget.files?.[0]; e.currentTarget.value = ""; if (file) { setAttachment(file); setIsDrawerOpen(false); } }} />
-      {actions?.quote && <div className="flex w-full items-center gap-3 px-2 pt-1"><QuotePreview quote={actions.quote} /><button type="button" aria-label="Cancel reply" className="grid size-9 shrink-0 place-items-center rounded-full text-white/70 hover:bg-white/10" onClick={actions.clear}><XIcon size={18} /></button></div>}
+      {actions?.quote && <div className="flex w-full items-center gap-3 px-2 pt-1"><QuotePreview quote={actions.quote} /><button type="button" aria-label="Cancel reply" aria-keyshortcuts="Escape" className="grid size-9 shrink-0 place-items-center rounded-full text-white/70 hover:bg-white/10" onClick={actions.clear}><XIcon size={18} /></button></div>}
       {attachment && <div className="flex w-full items-center gap-3 text-sm text-white"><span className="min-w-0 truncate" title={attachment.name}>{attachment.name}</span><button type="button" disabled={transferState !== "idle"} className="shrink-0 text-white/70" onClick={() => { setAttachment(null); setTransferError(null); }}>Remove</button>{transferState === "sending" && <span role="status">Sending…</span>}</div>}
       {transferError && <p role="alert" className="w-full text-sm text-red-300">{transferError}</p>}
       {!isRecording && (
@@ -321,23 +328,42 @@ export default function CurrentChat() {
   const [scrollToBottomRequest, setScrollToBottomRequest] = useState(0), [searchOpen, setSearchOpen] = useState(false), [infoOpen, setInfoOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const chat = useCurrentChat(), { chats: { complete } } = useChats(), { profile: { blueTickEnabled, id: userId } } = useProfile(), { getContact } = useContacts();
+  const selectedTab = useContext(TabContext)?.selectedTab, isChatTabActive = !selectedTab || selectedTab === "chats" || selectedTab === "archived";
+  const searchBtnRef = useRef<HTMLButtonElement>(null), infoBtnRef = useRef<HTMLButtonElement>(null);
+  const infoEscapeRef = useRef<(() => boolean) | null>(null), searchEscapeRef = useRef<(() => boolean) | null>(null);
+  const messageEscapeRef = useRef<(() => boolean) | null>(null), mediaEscapeRef = useRef<(() => boolean) | null>(null);
 
   const openMentionedChat = useCallback((jid: string) => {
     const next = resolveMentionNavigation(jid, complete, chat.group?.contacts, getContact);
     if (next) chat.loadCurrentChat(next);
   }, [complete, chat, getContact]);
 
+  const closeSearch = useCallback(() => { setSearchOpen(false); restoreFocus(searchBtnRef.current); }, []);
+  const closeInfo = useCallback(() => { setInfoOpen(false); restoreFocus(infoBtnRef.current); }, []);
+  const handlePaneEscape = useCallback(() => {
+    if (hasOpenModalOrMenu()) return false;
+    if (infoOpen && infoEscapeRef.current?.()) return true;
+    if (searchOpen && searchEscapeRef.current?.()) return true;
+    if (infoOpen) { closeInfo(); return true; }
+    if (searchOpen) { closeSearch(); return true; }
+    if (messageEscapeRef.current?.()) return true;
+    if (mediaEscapeRef.current?.()) return true;
+    chat.loadCurrentChat({ chatId: null });
+    document.getElementById("active-chat-panel")?.focus();
+    return true;
+  }, [chat, closeInfo, closeSearch, infoOpen, searchOpen]);
+
   useEffect(() => {
-    if (!chat.chatId) return;
+    if (!isChatTabActive || !chat.chatId) return;
     const onEscape = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented || document.querySelector('[role="menu"]:popover-open')) return;
-      if (e.target instanceof Element && e.target.closest('[role="menu"], [role="dialog"], [aria-modal="true"]')) return;
-      if (searchOpen || infoOpen) { setSearchOpen(false); setInfoOpen(false); e.preventDefault(); return; }
-      chat.loadCurrentChat({ chatId: null });
+      if (e.key !== "Escape" || e.defaultPrevented || isImeEvent(e) || !isPlainKey(e) || isOverlayTarget(e.target)) return;
+      const panel = document.getElementById("active-chat-panel");
+      if (e.target instanceof Element && e.target !== document.body && e.target !== document.documentElement && e.target !== panel && !panel?.contains(e.target)) return;
+      if (handlePaneEscape()) e.preventDefault();
     };
     document.addEventListener("keydown", onEscape);
     return () => document.removeEventListener("keydown", onEscape);
-  }, [chat, searchOpen, infoOpen]);
+  }, [chat.chatId, handlePaneEscape, isChatTabActive]);
 
   return !chat.chatId ? (
     <section className="flex h-full w-full flex-col items-center justify-center gap-4 bg-rail px-6 text-center text-white">
@@ -347,13 +373,14 @@ export default function CurrentChat() {
   ) : (() => {
     const cannotSend = complete.some((c) => c.id === chat.chatId && c.group && !c.canSend);
     return (
-      <section className="flex h-full min-h-0 w-full flex-col overflow-hidden">
-        <MediaSelection chatId={chat.chatId} header={(start) => <ContactHeader onSelectMedia={start} infoOpen={infoOpen} searching={searchOpen} onSearch={() => { setInfoOpen(false); setSearchOpen((o) => !o); }} onToggleInfo={() => { setSearchOpen(false); setInfoOpen((o) => !o); }} />}>
-          <MessageActions key={chat.chatId} chat={chat.chatId} canSend={!cannotSend && chat.canUseWhatsApp} containerRef={containerRef}
+      <section className="flex h-full min-h-0 w-full flex-col overflow-hidden"
+        onKeyDown={(e) => { if (isChatTabActive && e.key === "Escape" && !e.defaultPrevented && !isImeEvent(e.nativeEvent) && isPlainKey(e.nativeEvent) && !isOverlayTarget(e.target) && handlePaneEscape()) { e.preventDefault(); e.stopPropagation(); } }}>
+        <MediaSelection chatId={chat.chatId} escapeRef={mediaEscapeRef} header={(start) => <ContactHeader onSelectMedia={start} infoOpen={infoOpen} searching={searchOpen} searchBtnRef={searchBtnRef} infoBtnRef={infoBtnRef} onSearch={() => { setInfoOpen(false); setSearchOpen((o) => !o); }} onToggleInfo={() => { setSearchOpen(false); setInfoOpen((o) => !o); }} />}>
+          <MessageActions key={chat.chatId} chat={chat.chatId} canSend={!cannotSend && chat.canUseWhatsApp} containerRef={containerRef} escapeRef={messageEscapeRef}
             columnClassName={`relative flex min-h-0 min-w-0 flex-1 flex-col items-center justify-end bg-panel bg-[url('/background.webp')] bg-repeat bg-[length:594px_auto] ${infoOpen || searchOpen ? "@max-[700px]:invisible" : ""}`}
             aside={<>
-              {searchOpen && <ChatSearch key={chat.chatId} chatId={chat.chatId} close={() => setSearchOpen(false)} />}
-              {infoOpen && <ChatInfoPanel key={chat.chatId} chatId={chat.chatId} contact={chat.contact} group={chat.group} messages={chat.messages} userId={userId} onNavigate={() => { if ((containerRef.current?.clientWidth || window.innerWidth) < 700) setInfoOpen(false); }} />}
+              {searchOpen && <ChatSearch key={chat.chatId} chatId={chat.chatId} close={closeSearch} escapeRef={searchEscapeRef} />}
+              {infoOpen && <ChatInfoPanel key={chat.chatId} chatId={chat.chatId} contact={chat.contact} group={chat.group} messages={chat.messages} userId={userId} onClose={closeInfo} escapeRef={infoEscapeRef} onNavigate={() => { if ((containerRef.current?.clientWidth || window.innerWidth) < 700) setInfoOpen(false); }} />}
             </>}>
             <MessageList key={`messages:${chat.chatId}`} blueTickEnabled={blueTickEnabled} onOpenMention={openMentionedChat} scrollToBottomRequest={scrollToBottomRequest} />
             <ComposerSlot>{cannotSend ? <div className="z-30 w-full px-4 pb-2 pt-2"><p className="rounded-full bg-raised px-4 py-3 text-center text-sm text-white/55" role="status">You don&apos;t have permission to send a message</p></div> : <Composer key={`composer:${chat.chatId}`} chatId={chat.chatId} sendMessage={chat.sendMessage} canUseWhatsApp={chat.canUseWhatsApp} onSent={() => setScrollToBottomRequest((r) => r + 1)} />}</ComposerSlot>

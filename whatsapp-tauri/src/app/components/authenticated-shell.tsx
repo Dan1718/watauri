@@ -98,7 +98,7 @@ function TabIcon({ tab, selected }: { tab: keyof typeof TAB_ICONS; selected: boo
 function ShellLayout() {
   const { selectedTab, selectTab, topTabs } = useTab(), { profile: { avatarUrl } } = useProfile(), { chats: { complete } } = useChats();
   const [newChatOpen, setNewChatOpen] = useState(false);
-  const chatListRef = useRef<HTMLDivElement>(null), resizeRef = useRef<{ element: HTMLDivElement; left: number; max: number } | null>(null);
+  const chatListRef = useRef<HTMLDivElement>(null), newChatButtonRef = useRef<HTMLButtonElement>(null), resizeRef = useRef<{ element: HTMLDivElement; left: number; max: number } | null>(null);
   const showChats = selectedTab === "chats" || selectedTab === "archived";
   const unreadArchived = complete.filter((c) => c.archived && (c.unreadCount > 0 || c.unreadReminder)).length;
 
@@ -143,10 +143,10 @@ function ShellLayout() {
       <div ref={chatListRef} className="relative h-full shrink-0" style={{ width: "clamp(320px, 30.5vw, 560px)", minWidth: MIN_W, maxWidth: "min(560px, calc(100vw - 480px))" }}>
         <section className="relative col-span-7 flex h-full w-full flex-col overflow-hidden border-r border-white/10 bg-panel">
           <div className="relative h-full w-full" inert={newChatOpen}>
-            <div className={`absolute inset-0 ${showChats ? "visible" : "pointer-events-none invisible"}`}><Chats selectedTab={selectedTab} onNewChat={() => setNewChatOpen(true)} /></div>
+            <div className={`absolute inset-0 ${showChats ? "visible" : "pointer-events-none invisible"}`}><Chats selectedTab={selectedTab} onNewChat={() => setNewChatOpen(true)} newChatButtonRef={newChatButtonRef} /></div>
             {!showChats && (selectedTab === "settings" ? <Settings /> : <div className="text-white">Coming soon...</div>)}
           </div>
-          {newChatOpen && <NewChatWindow onClose={() => setNewChatOpen(false)} />}
+          {newChatOpen && <NewChatWindow onClose={(restore = true) => { setNewChatOpen(false); if (restore) queueMicrotask(() => newChatButtonRef.current?.focus()); }} />}
         </section>
         <div role="separator" tabIndex={0} aria-orientation="vertical" aria-label="Resize chat list" aria-valuemin={MIN_W} aria-valuemax={560} aria-valuenow={MIN_W}
           className="absolute -right-1 top-0 z-50 h-full w-2 cursor-col-resize bg-transparent"

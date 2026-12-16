@@ -41,3 +41,29 @@ The composer styles text as you type and dims recognized delimiters. Sent messag
 ### Jump to latest
 
 The down arrow jumps to the newest message. If the current window has a forward cursor, the client requests the latest page without an anchor or cursor and replaces the window before scrolling. Manual scrolling still follows the forward cursor. The existing focused, visible bottom-of-chat check controls whole-chat read marking.
+
+## Keyboard shortcuts
+
+Shortcuts are active in the `Chats` and `Archived` views, use `Ctrl` across desktop platforms (except CodeMirror formatting, which uses `Mod` — `Cmd` on macOS and `Ctrl` elsewhere), and ignore IME composition (`isComposing`, `keyCode === 229`, or `Process`).
+
+| Context | Shortcut | Action |
+| --- | --- | --- |
+| Chat list (`Chats` / `Archived`) | `Ctrl+1` – `Ctrl+9` | Open the 1st–9th visible chat row in displayed order (respecting active search/filters; suppressed inside dialogs, menus, and hidden tabs). |
+| Active chat composer or message area | `Ctrl+Down` | Jump to the latest message while preserving the composer draft (even with `@` or `:` suggestions open); suppressed in other text inputs, dialogs, menus, and while search or info panels are open. |
+| Sidebar search / `Search in chat` / `New chat` | `ArrowUp` / `ArrowDown` | Move the active highlight through matching chats, message results, or contacts in visual order. |
+| Sidebar search / `Search in chat` / `New chat` | `Enter` | Open the highlighted chat, message hit, or contact. |
+| Composer (`ComposerInput`) | `Enter` / `Shift+Enter` | Send message (or select active `@`/`:` suggestion) / insert a newline. |
+| Composer (`ComposerInput`) | `Mod+B`, `Mod+I`, `Mod+Shift+X`, `Mod+Shift+M` | Toggle `*bold*`, `_italic_`, `~strikethrough~`, or ```` ```monospace``` ```` around the selection; `Mod+Z` / `Mod+Shift+Z` undo/redo. |
+| Chat list divider | `ArrowLeft` / `ArrowRight`, `Home` / `End` | Resize the sidebar width when the separator is focused. |
+
+### `Escape` dismissal order
+
+Each `Escape` press performs a single action based on the active layer and focused pane, then restores focus to the opener or a visible fallback:
+
+1. **Modals & menus**: Open `<dialog>` modals (`Forward`, `Edit`/`Delete`, `Pin`, `Reaction`, `MediaPreview`), popover menus, and `ChatInfoPanel` dropdown menus.
+2. **Composer pickers & suggestions**: Emoji picker (`EmojiPicker`), then `@` mention or `:` emoji shortcode suggestions.
+3. **Side panels & sublayers**: Inside `ChatInfoPanel`, dropdown menus → `Groups in common` drawer → `ChatInfoPanel`; inside `Search in chat`, clears a non-empty query first, then closes on the next press.
+4. **In-chat modes**: Active message selection → reply quote → media selection toolbar.
+5. **`New chat` drawer**: Clears a non-empty contact query first, then closes on the next press.
+6. **Sidebar search**: When focus is in the sidebar, clears the search query and message search filters together (while preserving chat-list filter chips such as `Unread` or `Groups`).
+7. **Active conversation**: With no inner layer open, closes the active chat without clearing the sidebar search query.

@@ -11,6 +11,7 @@ import { MediaPreview, saveFile } from "./media";
 import { formatText, MessageText, type GroupMentionTarget, type MentionTarget } from "./message-text";
 
 const LIMIT = 20;
+const pinsCache = new Map<string, Pin[]>();
 const SENDER_COLORS = ["text-pink-400", "text-sky-300", "text-teal-300", "text-amber-300", "text-green-300"];
 const POPOVER_CLS = "fixed inset-auto m-0 max-h-[calc(100dvh-16px)] max-w-[calc(100vw-16px)] overflow-y-auto border-0 bg-transparent p-0 text-white";
 const PANEL_CLS = "w-[232px] max-w-[calc(100vw-16px)] rounded-2xl border border-white/10 bg-rail p-1 text-sm text-white shadow-lg [&>button]:flex [&>button]:w-full [&>button]:items-center [&>button]:gap-3 [&>button]:rounded-lg [&>button]:px-3 [&>button]:py-2 [&>button>svg]:size-4 [&>button:hover]:bg-white/10 [&>button:focus-visible]:bg-white/10";
@@ -181,9 +182,12 @@ export function QuotePreview({ quote }: { quote: Quote }) {
 export function MessageActions({ chat, canSend, columnClassName, aside, containerRef, escapeRef, children }: {
   chat: string; canSend: boolean; columnClassName?: string; aside?: ReactNode; containerRef?: Ref<HTMLDivElement>; escapeRef?: MutableRefObject<(() => boolean) | null>; children: ReactNode;
 }) {
-  const { subscribe } = useRealtime(), { group, messages, loadTarget, searchTarget } = useCurrentChat(), { getContact } = useContacts();
+  const { connected, subscribe } = useRealtime(), { group, messages, loadTarget, searchTarget } = useCurrentChat(), { getContact } = useContacts();
   const chatsContext = useContext(ChatsContext);
   const completeChats = chatsContext?.chats.complete ?? [];
+  const chatSummary = completeChats.find((c) => c.id === chat);
+  const skipInitialPins = chatSummary !== undefined && chatSummary.hasPins === false;
+  const connectedRef = useRef(connected); connectedRef.current = connected;
   const [changeTarget, setChangeTarget] = useState<{ targets: Message[]; editing: boolean }>(), [reactionTarget, pickReaction] = useState<Message>();
   const [selection, setSelection] = useState<string[]>(), [forwarding, forward] = useState<string[]>(), [quote, setQuote] = useState<Quote>();
   const [target, setTarget] = useState<{ id: string }>(), [pins, setPins] = useState<Pin[]>([]), [index, setIndex] = useState(0);
@@ -216,11 +220,23 @@ export function MessageActions({ chat, canSend, columnClassName, aside, containe
   }, [dismissAction, escapeRef]);
   useEffect(() => {
     let gen = 0;
-    const load = async () => { const req = ++gen; try { const next = await getPins(chat); if (gen === req) setPins(next); } catch { if (gen === req) notify("Could not load pinned messages"); } };
-    void load();
-    const unsub = subscribe((e) => { if (e.type === "connected" || e.type === "resync" || e.type === "sync" || (e.type === "chat" && e.chatId === chat)) void load(); });
+    const load = async (force = false) => {
+      if (!force && connectedRef.current && pinsCache.has(chat)) { setPins(pinsCache.get(chat)!); return; }
+      const req = ++gen;
+      try {
+        const next = await getPins(chat);
+        if (connectedRef.current) pinsCache.set(chat, next);
+        if (gen === req) setPins(next);
+      } catch { if (gen === req) notify("Could not load pinned messages"); }
+    };
+    if (revision > 0 || !skipInitialPins) void load(revision > 0);
+    else { pinsCache.delete(chat); setPins([]); }
+    const unsub = subscribe((e) => {
+      if (e.type === "connected" || e.type === "resync") { pinsCache.clear(); void load(true); }
+      else if (e.type === "chat" && e.chatId === chat && (!e.scope || e.scope === "pins")) { pinsCache.delete(chat); void load(true); }
+    });
     return () => { gen++; unsub(); };
-  }, [chat, subscribe, revision]);
+  }, [chat, subscribe, revision, skipInitialPins]);
   useEffect(() => {
     if (!pins.length) return;
     const timer = setTimeout(() => setPins((cur) => cur.filter((p) => p.expires > Date.now())), Math.min(Math.min(...pins.map((p) => p.expires)) - Date.now() + 1, 2_147_483_647));
@@ -237,7 +253,7 @@ export function MessageActions({ chat, canSend, columnClassName, aside, containe
   async function pin(id: string, seconds: number) {
     if (busy.current) return;
     busy.current = true;
-    try { await changePin(chat, id, seconds); setIndex(0); refresh((n) => n + 1); }
+    try { await changePin(chat, id, seconds); setIndex(0); if (!connectedRef.current) refresh((n) => n + 1); }
     catch (err) { notify(err instanceof Error ? err.message : "Could not update pins"); }
     finally { busy.current = false; }
   }

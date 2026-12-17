@@ -1,19 +1,26 @@
 package main
 
 import (
+	"bufio"
+	"compress/gzip"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestHandleMessagesPaginatesAtPageBoundaries(t *testing.T) {
@@ -497,4 +504,120 @@ func TestHistoryWithoutSnapshotIsReadAndLiveMessagesStayUnread(t *testing.T) {
 	insertMsg(t, Message{ID: "live", ChatJID: "c1", Timestamp: "2026-01-02T00:00:00Z"}, true)
 	insertHist(t, []Message{{ID: "history", ChatJID: "c1", Timestamp: "2026-01-01T00:00:00Z"}}, nil)
 	eq(t, strings.Join(unreadIDs(t, "c1"), ","), "live")
+}
+
+func TestWireCompressionAndETagRevalidation(t *testing.T) {
+	newTestStore(t)
+	for i := range 20 {
+		insertMsg(t, Message{ID: "m" + string(rune('a'+i)), ChatJID: "c1", SenderID: "alice", Text: strings.Repeat("hello world ", 10), Timestamp: time.Date(2026, 1, 1, 0, i, 0, 0, time.UTC).Format(time.RFC3339)}, true)
+	}
+	h := withCORS(handleChats)
+
+	// Uncompressed baseline
+	rawReq := httptest.NewRequest(http.MethodGet, "/api/chats?summary=1", nil)
+	rawRec := httptest.NewRecorder()
+	h(rawRec, rawReq)
+	etag := rawRec.Header().Get("ETag")
+	failf(t, rawRec.Code != http.StatusOK || rawRec.Header().Get("Content-Encoding") != "" || etag == "" || rawRec.Header().Get("Access-Control-Expose-Headers") != "ETag", "raw=%d ce=%q etag=%q", rawRec.Code, rawRec.Header().Get("Content-Encoding"), etag)
+
+	// Gzip compressed
+	gzReq := httptest.NewRequest(http.MethodGet, "/api/chats?summary=1", nil)
+	gzReq.Header.Set("Accept-Encoding", "gzip, deflate")
+	gzRec := httptest.NewRecorder()
+	h(gzRec, gzReq)
+	failf(t, gzRec.Code != http.StatusOK || gzRec.Header().Get("Content-Encoding") != "gzip" || gzRec.Body.Len() >= rawRec.Body.Len(), "gz=%d ce=%q gzLen=%d rawLen=%d", gzRec.Code, gzRec.Header().Get("Content-Encoding"), gzRec.Body.Len(), rawRec.Body.Len())
+	zr := mustVal(gzip.NewReader(gzRec.Body))(t)
+	decoded := mustVal(io.ReadAll(zr))(t)
+	must(t, zr.Close())
+	failIf(t, string(decoded) != rawRec.Body.String(), "gzipped payload mismatch")
+
+	// gzip;q=0 disables compression
+	q0Req := httptest.NewRequest(http.MethodGet, "/api/chats?summary=1", nil)
+	q0Req.Header.Set("Accept-Encoding", "gzip;q=0")
+	q0Rec := httptest.NewRecorder()
+	h(q0Rec, q0Req)
+	failIf(t, q0Rec.Header().Get("Content-Encoding") != "", "q=0 was compressed")
+
+	// ETag 304 Not Modified (including weak prefix)
+	condReq := httptest.NewRequest(http.MethodGet, "/api/chats?summary=1", nil)
+	condReq.Header.Set("If-None-Match", "W/"+etag)
+	condRec := httptest.NewRecorder()
+	h(condRec, condReq)
+	failf(t, condRec.Code != http.StatusNotModified || condRec.Body.Len() != 0, "304=%d len=%d", condRec.Code, condRec.Body.Len())
+
+	// Mutation invalidates ETag
+	insertMsg(t, Message{ID: "m-new", ChatJID: "c1", SenderID: "alice", Text: "fresh", Timestamp: "2026-01-02T00:00:00Z"}, true)
+	freshReq := httptest.NewRequest(http.MethodGet, "/api/chats?summary=1", nil)
+	freshReq.Header.Set("If-None-Match", etag)
+	freshRec := httptest.NewRecorder()
+	h(freshRec, freshReq)
+	failf(t, freshRec.Code != http.StatusOK || freshRec.Header().Get("ETag") == etag, "fresh=%d etag=%q", freshRec.Code, freshRec.Header().Get("ETag"))
+}
+
+func TestAvatarImmutableCachingAnd304(t *testing.T) {
+	newTestStore(t)
+	store.avatarDir = t.TempDir()
+	const id = "abcdef0123456789abcdef0123456789"
+	img := []byte{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00}
+	must(t, os.WriteFile(filepath.Join(store.avatarDir, id), img, 0o600))
+	rec := doReq(handleAvatar, http.MethodGet, "/api/avatars/"+id, "")
+	etag := rec.Header().Get("ETag")
+	failf(t, rec.Code != http.StatusOK || etag != `"`+id+`"` || !strings.Contains(rec.Header().Get("Cache-Control"), "immutable"), "avatar headers=%v", rec.Header())
+	req := httptest.NewRequest(http.MethodGet, "/api/avatars/"+id, nil)
+	req.Header.Set("If-None-Match", etag)
+	rec304 := httptest.NewRecorder()
+	handleAvatar(rec304, req)
+	failf(t, rec304.Code != http.StatusNotModified || rec304.Body.Len() != 0, "avatar 304=%d len=%d", rec304.Code, rec304.Body.Len())
+}
+
+func TestMediaDiskCacheServesWithoutWhatsAppAndSupports304(t *testing.T) {
+	newTestStore(t)
+	store.mediaCacheDir = t.TempDir()
+	withTempWA(t, nil)
+	sum := make([]byte, 32)
+	sum[0] = 0x42
+	wire := &waE2E.Message{DocumentMessage: &waE2E.DocumentMessage{DirectPath: proto.String("/doc"), Mimetype: proto.String("application/pdf"), FileName: proto.String("spec.pdf"), FileSHA256: sum}}
+	kind, _, name, payload := attachmentFromMessage(wire, true)
+	insertMsg(t, Message{ID: "doc1", ChatJID: "c1", SenderID: "s", Timestamp: "2026-01-01T00:00:00Z", MediaType: kind, AttachmentName: name, MediaPayload: payload}, false)
+
+	// Seed disk cache directly (simulating prior download or outgoing upload)
+	tmp := mustVal(os.CreateTemp(t.TempDir(), "seed-*"))(t)
+	mustVal(tmp.WriteString("%PDF-1.7 cached bytes"))(t)
+	_, _, _, media := getAttachment(wire)
+	store.storeCachedMedia(mediaCacheKey("c1", "doc1", media), tmp)
+	tmp.Close()
+
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8090/api/media/doc1?chatId=c1", nil)
+	req.RemoteAddr = "127.0.0.1:1234"
+	req.SetPathValue("messageId", "doc1")
+	rec := httptest.NewRecorder()
+	localMedia(handleAttachmentDownload)(rec, req)
+	etag := rec.Header().Get("ETag")
+	failf(t, rec.Code != http.StatusOK || rec.Body.String() != "%PDF-1.7 cached bytes" || etag == "", "cached media=%d body=%q etag=%q", rec.Code, rec.Body.String(), etag)
+
+	req304 := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8090/api/media/doc1?chatId=c1", nil)
+	req304.RemoteAddr = "127.0.0.1:1234"
+	req304.SetPathValue("messageId", "doc1")
+	req304.Header.Set("If-None-Match", etag)
+	rec304 := httptest.NewRecorder()
+	localMedia(handleAttachmentDownload)(rec304, req304)
+	failf(t, rec304.Code != http.StatusNotModified || rec304.Body.Len() != 0, "media 304=%d len=%d", rec304.Code, rec304.Body.Len())
+}
+
+func TestSSEIncomingFilterAndCompactFrame(t *testing.T) {
+	hub := NewEventHub()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { handleEventsWithHub(w, r, hub) }))
+	defer srv.Close()
+	resp := mustVal(http.DefaultClient.Get(srv.URL + "?filter=incoming"))(t)
+	defer resp.Body.Close()
+	waitUntil(t, time.Second, "subscriber", func() bool { return hub.SubscriberCount() == 1 })
+	hub.Publish(RealtimeEvent{Type: "chat", ChatID: "ignored"})
+	hub.Publish(RealtimeEvent{Type: "message", ChatID: "outgoing", Incoming: false})
+	hub.Publish(RealtimeEvent{Type: "message", ChatID: "incoming-chat", MessageIDs: []string{"m1"}, Incoming: true})
+	scanner := bufio.NewScanner(resp.Body)
+	failIf(t, !scanner.Scan(), "missing event line")
+	evLine := scanner.Text()
+	failIf(t, !scanner.Scan(), "missing data line")
+	dataLine := scanner.Text()
+	failf(t, evLine != "event: message" || !strings.Contains(dataLine, `"chatId":"incoming-chat"`) || strings.Contains(dataLine, `"type":`), "lines=%q / %q", evLine, dataLine)
 }

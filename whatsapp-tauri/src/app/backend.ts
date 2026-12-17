@@ -25,10 +25,35 @@ export type SearchHit = BackendMessage & { chatJid: string };
 const chatUrl = (chatId: string, suffix = "") => `/api/chats/${encodeURIComponent(chatId)}${suffix}`;
 const jsonInit = (body: unknown, method = "POST"): RequestInit => ({ method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 
+const ETAG_CACHE_MAX = 64;
+const etagCache = new Map<string, { etag: string; data: unknown }>();
+export function clearRequestCache() { etagCache.clear(); }
+
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`, init);
+  const isGet = !init?.method || init.method.toUpperCase() === "GET";
+  const cached = isGet ? etagCache.get(path) : undefined;
+  let reqInit = init;
+  if (cached) {
+    const headers = new Headers(init?.headers);
+    if (!headers.has("If-None-Match")) headers.set("If-None-Match", cached.etag);
+    reqInit = { ...init, headers };
+  }
+  const res = await fetch(`${API_BASE}${path}`, reqInit);
+  if (res.status === 304 && cached) {
+    etagCache.delete(path);
+    etagCache.set(path, cached);
+    return cached.data as T;
+  }
   if (!res.ok) throw new Error(`${path} failed: ${res.status}`);
-  return res.status === 204 ? (undefined as T) : res.json();
+  if (res.status === 204) return undefined as T;
+  const data = (await res.json()) as T;
+  const etag = isGet ? res.headers?.get("ETag") : null;
+  if (etag) {
+    etagCache.delete(path);
+    if (etagCache.size >= ETAG_CACHE_MAX) etagCache.delete(etagCache.keys().next().value!);
+    etagCache.set(path, { etag, data });
+  }
+  return data;
 }
 async function serviceRequest<T>(path: string, init: RequestInit, service = "attachment"): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, init).catch(() => { throw new Error(`Could not reach the ${service} service`); });

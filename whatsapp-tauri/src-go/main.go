@@ -1,7 +1,10 @@
 package main
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
@@ -30,8 +33,9 @@ const (
 	maxMessageTextBytes      = 4096
 	maxChatPins              = 3
 	realtimeClientBuffer     = 32
-	realtimeHeartbeat        = 20 * time.Second
+	realtimeHeartbeat        = 25 * time.Second
 	historySyncFlushInterval = time.Minute
+	gzipMinBytes             = 256
 )
 
 var (
@@ -56,6 +60,13 @@ func main() {
 		log.Fatalf("[main] Failed to create WAManager: %v", err)
 	}
 	go wa.sendPendingReads()
+	mux := newAPIMux()
+	log.Printf("[main] Listening on :8090 at %s", time.Now().Format(time.RFC3339))
+	log.Fatal(http.Serve(listener, mux))
+}
+
+func newAPIMux() *http.ServeMux {
+	mux := http.NewServeMux()
 	authAction := func(fn func() error, errMsg string) http.HandlerFunc {
 		return func(w http.ResponseWriter, _ *http.Request) {
 			if fn() != nil {
@@ -115,11 +126,10 @@ func main() {
 		"/api/avatars/":     requirePaired(handleAvatar),
 		"/api/media/upload": requirePaired(handleAttachmentUpload),
 	} {
-		http.HandleFunc(pattern, withCORS(handler))
+		mux.HandleFunc(pattern, withCORS(handler))
 	}
-	http.HandleFunc("/api/media/{messageId}", localMedia(requirePaired(handleAttachmentDownload)))
-	log.Printf("[main] Listening on :8090 at %s", time.Now().Format(time.RFC3339))
-	log.Fatal(http.Serve(listener, nil))
+	mux.HandleFunc("/api/media/{messageId}", localMedia(requirePaired(handleAttachmentDownload)))
+	return mux
 }
 
 // --- Domain Types ---
@@ -247,7 +257,7 @@ type SyncMetrics struct {
 type RealtimeEvent struct {
 	SyncState    string       `json:"syncState,omitempty"`
 	Metrics      *SyncMetrics `json:"metrics,omitempty"`
-	Type         string       `json:"type"`
+	Type         string       `json:"type,omitempty"`
 	ChatID       string       `json:"chatId,omitempty"`
 	MessageIDs   []string     `json:"messageIds,omitempty"`
 	ClientSendID string       `json:"clientSendId,omitempty"`
@@ -396,6 +406,7 @@ func handleEventsWithHub(w http.ResponseWriter, r *http.Request, hub *EventHub) 
 		http.Error(w, "streaming is not supported", http.StatusInternalServerError)
 		return
 	}
+	incomingOnly := r.URL.Query().Get("filter") == "incoming"
 	updates, unsubscribe := hub.Subscribe()
 	defer unsubscribe()
 	for k, v := range map[string]string{"Content-Type": "text/event-stream", "Cache-Control": "no-cache, no-transform", "Connection": "keep-alive", "X-Accel-Buffering": "no"} {
@@ -414,11 +425,17 @@ func handleEventsWithHub(w http.ResponseWriter, r *http.Request, hub *EventHub) 
 			if !open {
 				return
 			}
-			if payload, err := json.Marshal(ev); err == nil {
-				chunk = fmt.Sprintf("event: %s\ndata: %s\n\n", ev.Type, payload)
+			if incomingOnly && (ev.Type != "message" || !ev.Incoming) {
+				continue
+			}
+			evType := ev.Type
+			wire := ev
+			wire.Type = ""
+			if payload, err := json.Marshal(wire); err == nil {
+				chunk = fmt.Sprintf("event: %s\ndata: %s\n\n", evType, payload)
 			}
 		case <-ticker.C:
-			chunk = ": keep-alive\n\n"
+			chunk = ":\n\n"
 		}
 		if chunk != "" {
 			if _, err := io.WriteString(w, chunk); err != nil {
@@ -576,18 +593,170 @@ func traceRoute(path string) string {
 	return path
 }
 
+var (
+	gzipWriterPool = sync.Pool{New: func() any {
+		zw, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
+		return zw
+	}}
+	wireBufPool = sync.Pool{New: func() any { return new(bytes.Buffer) }}
+)
+
+func acceptsGzip(r *http.Request) bool {
+	for part := range strings.SplitSeq(r.Header.Get("Accept-Encoding"), ",") {
+		enc, params, _ := strings.Cut(strings.TrimSpace(part), ";")
+		if !strings.EqualFold(strings.TrimSpace(enc), "gzip") {
+			continue
+		}
+		for param := range strings.SplitSeq(params, ";") {
+			k, v, ok := strings.Cut(strings.TrimSpace(param), "=")
+			if ok && strings.EqualFold(strings.TrimSpace(k), "q") {
+				if q, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil && q <= 0 {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	return false
+}
+
+func ifNoneMatchMatches(header, etag string) bool {
+	if header == "" || etag == "" {
+		return false
+	}
+	norm := strings.TrimPrefix(strings.TrimSpace(etag), "W/")
+	for tag := range strings.SplitSeq(header, ",") {
+		t := strings.TrimSpace(tag)
+		if t == "*" || strings.TrimPrefix(t, "W/") == norm {
+			return true
+		}
+	}
+	return false
+}
+
+type wireResponseWriter struct {
+	http.ResponseWriter
+	status      int
+	wroteHeader bool
+	passthrough bool
+	buf         *bytes.Buffer
+}
+
+func (w *wireResponseWriter) isJSON() bool {
+	return strings.HasPrefix(w.Header().Get("Content-Type"), "application/json")
+}
+
+func (w *wireResponseWriter) WriteHeader(code int) {
+	if w.wroteHeader {
+		return
+	}
+	w.wroteHeader, w.status = true, code
+	if !w.isJSON() || code == http.StatusNoContent || code == http.StatusNotModified {
+		w.passthrough = true
+		w.ResponseWriter.WriteHeader(code)
+	}
+}
+
+func (w *wireResponseWriter) Write(p []byte) (int, error) {
+	if !w.wroteHeader {
+		w.WriteHeader(http.StatusOK)
+	}
+	if w.passthrough {
+		return w.ResponseWriter.Write(p)
+	}
+	if w.buf == nil {
+		w.buf = wireBufPool.Get().(*bytes.Buffer)
+		w.buf.Reset()
+	}
+	return w.buf.Write(p)
+}
+
+func (w *wireResponseWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w *wireResponseWriter) finish(r *http.Request) {
+	if w.passthrough || !w.wroteHeader {
+		if w.buf != nil {
+			w.buf.Reset()
+			wireBufPool.Put(w.buf)
+			w.buf = nil
+		}
+		return
+	}
+	var body []byte
+	if w.buf != nil {
+		body = w.buf.Bytes()
+		defer func() {
+			w.buf.Reset()
+			wireBufPool.Put(w.buf)
+			w.buf = nil
+		}()
+	}
+	if r.Method == http.MethodGet && w.status == http.StatusOK {
+		sum := sha256.Sum256(body)
+		etag := fmt.Sprintf(`"%x"`, sum[:8])
+		w.Header().Set("ETag", etag)
+		if w.Header().Get("Cache-Control") == "" {
+			w.Header().Set("Cache-Control", "no-cache")
+		}
+		if ifNoneMatchMatches(r.Header.Get("If-None-Match"), etag) {
+			w.Header().Del("Content-Type")
+			w.Header().Del("Content-Length")
+			w.ResponseWriter.WriteHeader(http.StatusNotModified)
+			return
+		}
+	}
+	if acceptsGzip(r) && len(body) >= gzipMinBytes {
+		gzBuf := wireBufPool.Get().(*bytes.Buffer)
+		gzBuf.Reset()
+		zw := gzipWriterPool.Get().(*gzip.Writer)
+		zw.Reset(gzBuf)
+		_, wErr := zw.Write(body)
+		cErr := zw.Close()
+		gzipWriterPool.Put(zw)
+		if wErr == nil && cErr == nil && gzBuf.Len() < len(body) {
+			w.Header().Set("Content-Encoding", "gzip")
+			w.Header().Add("Vary", "Accept-Encoding")
+			w.Header().Set("Content-Length", strconv.Itoa(gzBuf.Len()))
+			w.ResponseWriter.WriteHeader(w.status)
+			_, _ = w.ResponseWriter.Write(gzBuf.Bytes())
+			gzBuf.Reset()
+			wireBufPool.Put(gzBuf)
+			return
+		}
+		gzBuf.Reset()
+		wireBufPool.Put(gzBuf)
+	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	w.ResponseWriter.WriteHeader(w.status)
+	_, _ = w.ResponseWriter.Write(body)
+}
+
+func withWireOptimizations(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/events" || r.Method == http.MethodOptions {
+			h(w, r)
+			return
+		}
+		ww := &wireResponseWriter{ResponseWriter: w}
+		h(ww, r)
+		ww.finish(r)
+	}
+}
+
 func withCORS(h http.HandlerFunc) http.HandlerFunc {
+	wrapped := withWireOptimizations(h)
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx, finish := traceStart(r.Context(), "http.request", map[string]any{"method": r.Method, "route": traceRoute(r.URL.Path)})
 		defer finish(nil)
 		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, If-None-Match")
+		w.Header().Set("Access-Control-Expose-Headers", "ETag")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, OPTIONS")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-		h(w, r.WithContext(ctx))
+		wrapped(w, r.WithContext(ctx))
 	}
 }
 

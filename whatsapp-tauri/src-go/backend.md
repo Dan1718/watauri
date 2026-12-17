@@ -4,7 +4,7 @@
 
 `bun run dev:app` from `whatsapp-tauri` runs the development sidecar in `~/.local/share/watauri-dev` (`wa-session.db`, `userdata.db`, `avatars/`). Quit the running app from the tray before launching another worktree's sidecar. To reuse an already-running backend built with `bun run build:backend`, start it in `~/.local/share/watauri-dev` and run `WATAURI_DEV_BACKEND=external bun run dev:app`. The backend binds port `8090` before opening databases.
 
-Base URL: `http://127.0.0.1:8090` (binds `:8090`, permissive CORS `Access-Control-Allow-Origin: *` for local dev).
+Base URL: `http://127.0.0.1:8090` (binds `:8090`, permissive CORS `Access-Control-Allow-Origin: *` for local dev). JSON responses of 256+ bytes compress with pooled `gzip` when `Accept-Encoding: gzip` is sent. `GET` JSON routes emit content-hashed `ETag` headers and return `304 Not Modified` on matching `If-None-Match`.
 
 ## Logging & Diagnostics
 
@@ -40,7 +40,7 @@ Returns stored chats (excluding `status@broadcast`), ordered by pins (`pinChange
 - `GET /api/profile`: returns `{id, pushName}` for the authenticated user.
 
 ### `GET /api/avatars/{id}`
-Serves locally cached raster avatars by opaque 32-hex asset ID (`X-Content-Type-Options: nosniff`). Avatars backfill prioritized by the 50 most recent chats (4 workers) then background (1 worker, 1s delay), and refresh/clear on `*events.Picture`.
+Serves locally cached raster avatars by opaque 32-hex asset ID (`X-Content-Type-Options: nosniff`, `ETag`, `Cache-Control: private, max-age=31536000, immutable`, `304 Not Modified` on matching `If-None-Match`). Avatars backfill prioritized by the 50 most recent chats (4 workers) then background (1 worker, 1s delay), and refresh/clear on `*events.Picture`.
 
 ## Messages
 
@@ -74,10 +74,10 @@ Sends text or a staged attachment (`mediaId` from `POST /api/media/upload`) with
 
 ## Media
 - `POST /api/media/upload`: `multipart/form-data` with `file` (non-empty, ≤32 MiB, max 8 concurrent slots, 10m TTL); returns `201 {"id":"..."}`.
-- `GET /api/media/{messageId}?chatId={chatId}`: loopback-only (desktop or localhost:3000/1420). Add `&preview=metadata` for local SQLite `{mime, size, thumbnail}` without downloading from WhatsApp; otherwise downloads and streams with `Content-Disposition: attachment`.
+- `GET /api/media/{messageId}?chatId={chatId}`: loopback-only (desktop or localhost:3000/1420). Add `&preview=metadata` for local SQLite `{mime, size, thumbnail}` without downloading from WhatsApp; otherwise serves from a bounded 128 MiB local `media-cache/` (populated on download and outgoing upload) or downloads from WhatsApp and streams with `Content-Disposition: attachment`, `ETag`, and `304` revalidation.
 
 ## Real-time Events (`GET /api/events`)
-SSE stream with 20s keep-alive heartbeats. Events: `message`, `receipt`, `chat`, `contact`, `sync` (`syncType`, `progress`, `syncState`, `metrics`), `resync`.
+SSE stream with 25s keep-alive heartbeats (`:\n\n`) and optional `?filter=incoming` to receive only incoming `message` events. Events: `message`, `receipt`, `chat`, `contact`, `sync` (`syncType`, `progress`, `syncState`, `metrics`), `resync`.
 - Live incoming messages (`"incoming": true`) and `sync` updates publish immediately; other invalidations coalesce during active history syncs and flush every minute and on completion.
 - New subscribers receive current active sync snapshots; slow subscribers receive `resync` with `syncState: "reset"`.
 

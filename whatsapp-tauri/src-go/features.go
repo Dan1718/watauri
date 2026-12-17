@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
@@ -46,6 +47,7 @@ const (
 	reactionConflict      = ` ON CONFLICT(chat_jid,target,reactor) DO UPDATE SET emoji=excluded.emoji,timestamp_ms=excluded.timestamp_ms WHERE (excluded.timestamp_ms,excluded.emoji='',excluded.emoji) > (reactions.timestamp_ms,reactions.emoji='',reactions.emoji)`
 	maxAttachmentBytes    = 32 << 20
 	maxAvatarBytes        = 8 << 20
+	maxMediaCacheBytes    = 128 << 20
 	avatarRefreshTimeout  = 30 * time.Second
 	avatarRefreshAttempts = 3
 )
@@ -949,7 +951,117 @@ func attachmentFromMessage(wire *waE2E.Message, downloadable bool) (kind, captio
 	return kind, caption, "", nil
 }
 
+func mediaCacheKey(chatID, messageID string, media downloadableAttachment) string {
+	if sum := media.GetFileSHA256(); len(sum) == 32 {
+		return hex.EncodeToString(sum)
+	}
+	h := sha256.Sum256([]byte(chatID + "\x00" + messageID + "\x00" + media.GetDirectPath()))
+	return hex.EncodeToString(h[:])
+}
+
+func (s *UserDataStore) mediaCachePath(key string) (string, bool) {
+	if s == nil || s.mediaCacheDir == "" || len(key) != 64 {
+		return "", false
+	}
+	for i := range len(key) {
+		c := key[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return "", false
+		}
+	}
+	return filepath.Join(s.mediaCacheDir, key), true
+}
+
+func (s *UserDataStore) openCachedMedia(key string) (*os.File, time.Time, bool) {
+	p, ok := s.mediaCachePath(key)
+	if !ok {
+		return nil, time.Time{}, false
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		return nil, time.Time{}, false
+	}
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+		f.Close()
+		return nil, time.Time{}, false
+	}
+	now := time.Now()
+	_ = os.Chtimes(p, now, now)
+	return f, info.ModTime(), true
+}
+
+func (s *UserDataStore) storeCachedMedia(key string, src *os.File) {
+	p, ok := s.mediaCachePath(key)
+	if !ok || src == nil {
+		return
+	}
+	s.mediaCacheMu.Lock()
+	defer s.mediaCacheMu.Unlock()
+	if err := os.MkdirAll(s.mediaCacheDir, 0o700); err != nil {
+		return
+	}
+	if _, err := src.Seek(0, io.SeekStart); err != nil {
+		return
+	}
+	tmp, err := os.CreateTemp(s.mediaCacheDir, ".media-*.tmp")
+	if err != nil {
+		return
+	}
+	tmpName := tmp.Name()
+	n, err := io.Copy(tmp, io.LimitReader(src, maxAttachmentBytes+1))
+	closeErr := tmp.Close()
+	if err != nil || closeErr != nil || n == 0 || n > maxAttachmentBytes {
+		_ = os.Remove(tmpName)
+		return
+	}
+	_ = os.Chmod(tmpName, 0o600)
+	if os.Rename(tmpName, p) != nil {
+		_ = os.Remove(tmpName)
+		return
+	}
+	s.pruneMediaCacheLocked()
+}
+
+func (s *UserDataStore) pruneMediaCacheLocked() {
+	entries, err := os.ReadDir(s.mediaCacheDir)
+	if err != nil {
+		return
+	}
+	type item struct {
+		path string
+		size int64
+		mod  time.Time
+	}
+	var items []item
+	var total int64
+	for _, e := range entries {
+		if e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		total += info.Size()
+		items = append(items, item{path: filepath.Join(s.mediaCacheDir, e.Name()), size: info.Size(), mod: info.ModTime()})
+	}
+	if total <= maxMediaCacheBytes {
+		return
+	}
+	slices.SortFunc(items, func(a, b item) int { return a.mod.Compare(b.mod) })
+	for _, it := range items {
+		if total <= maxMediaCacheBytes {
+			break
+		}
+		if os.Remove(it.path) == nil {
+			total -= it.size
+		}
+	}
+}
+
 func localMedia(next http.HandlerFunc) http.HandlerFunc {
+	wrapped := withWireOptimizations(next)
 	return func(w http.ResponseWriter, r *http.Request) {
 		host, _, _ := net.SplitHostPort(r.RemoteAddr)
 		origin := r.Header.Get("Origin")
@@ -962,9 +1074,16 @@ func localMedia(next http.HandlerFunc) http.HandlerFunc {
 		}
 		if browser {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, If-None-Match")
+			w.Header().Set("Access-Control-Expose-Headers", "ETag")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
 			w.Header().Add("Vary", "Origin")
+			if r.Method == http.MethodOptions {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
 		}
-		next(w, r)
+		wrapped(w, r)
 	}
 }
 
@@ -981,7 +1100,8 @@ func handleAttachmentDownload(w http.ResponseWriter, r *http.Request) {
 		var name string
 		var payload []byte
 		var wire waE2E.Message
-		err := store.db.QueryRowContext(r.Context(), `SELECT attachment_name, media_payload FROM messages WHERE id = ? AND chat_jid = ? AND media_payload IS NOT NULL`, r.PathValue("messageId"), r.URL.Query().Get("chatId")).Scan(&name, &payload)
+		chatID, messageID := r.URL.Query().Get("chatId"), r.PathValue("messageId")
+		err := store.db.QueryRowContext(r.Context(), `SELECT attachment_name, media_payload FROM messages WHERE id = ? AND chat_jid = ? AND media_payload IS NOT NULL`, messageID, chatID).Scan(&name, &payload)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, apiError{http.StatusNotFound, "attachment is unavailable"}
 		}
@@ -998,8 +1118,27 @@ func handleAttachmentDownload(w http.ResponseWriter, r *http.Request) {
 				thumb = wire.GetVideoMessage().GetJPEGThumbnail()
 			}
 			ct, _, _ := mime.ParseMediaType(media.GetMimetype())
-			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Cache-Control", "private, max-age=86400")
 			return map[string]any{"mime": ct, "thumbnail": thumb, "size": media.GetFileLength()}, nil
+		}
+		cacheKey := mediaCacheKey(chatID, messageID, media)
+		etag := fmt.Sprintf(`"%s"`, cacheKey)
+		w.Header().Set("ETag", etag)
+		w.Header().Set("Cache-Control", "private, max-age=86400")
+		if ifNoneMatchMatches(r.Header.Get("If-None-Match"), etag) {
+			w.WriteHeader(http.StatusNotModified)
+			return statusResult{}, nil
+		}
+		serveFile := func(f *os.File, modTime time.Time) {
+			w.Header().Set("Content-Type", "application/octet-stream")
+			w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": cmp.Or(name, "attachment")}))
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			http.ServeContent(w, r, name, modTime, f)
+		}
+		if cached, modTime, ok := store.openCachedMedia(cacheKey); ok {
+			defer cached.Close()
+			serveFile(cached, modTime)
+			return statusResult{}, nil
 		}
 		client, err := requireWAClient(false)
 		if err != nil {
@@ -1015,11 +1154,9 @@ func handleAttachmentDownload(w http.ResponseWriter, r *http.Request) {
 		if client.DownloadToFile(ctx, media, file) != nil {
 			return nil, apiError{http.StatusBadGateway, "WhatsApp could not retrieve this attachment"}
 		}
-		w.Header().Set("Content-Type", "application/octet-stream")
-		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": cmp.Or(name, "attachment")}))
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		http.ServeContent(w, r, name, time.Time{}, file)
+		store.storeCachedMedia(cacheKey, file)
+		_, _ = file.Seek(0, io.SeekStart)
+		serveFile(file, time.Time{})
 		return statusResult{}, nil
 	})
 }
@@ -1301,6 +1438,14 @@ func handleAvatar(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	etag := fmt.Sprintf(`"%s"`, id)
+	w.Header().Set("ETag", etag)
+	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if ifNoneMatchMatches(r.Header.Get("If-None-Match"), etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
 	file, err := os.Open(p)
 	if err != nil {
 		http.NotFound(w, r)
@@ -1319,8 +1464,6 @@ func handleAvatar(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to read avatar", http.StatusInternalServerError)
 	} else {
 		w.Header().Set("Content-Type", ct)
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Cache-Control", "private, max-age=3600")
-		http.ServeContent(w, r, "avatar", time.Time{}, file)
+		http.ServeContent(w, r, "avatar", info.ModTime(), file)
 	}
 }

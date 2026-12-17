@@ -111,6 +111,8 @@ func traceStart(ctx context.Context, name string, fields map[string]any) (contex
 type UserDataStore struct {
 	db            *sql.DB
 	avatarDir     string
+	mediaCacheDir string
+	mediaCacheMu  sync.Mutex
 	mu            traceRWMutex
 	receiptCancel context.CancelFunc
 }
@@ -191,7 +193,7 @@ func newUserDataStore() (*UserDataStore, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &UserDataStore{db: db, avatarDir: "avatars"}
+	s := &UserDataStore{db: db, avatarDir: "avatars", mediaCacheDir: "media-cache"}
 	if err := s.migrate(); err != nil {
 		return nil, err
 	}

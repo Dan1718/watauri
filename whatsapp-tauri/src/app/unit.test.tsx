@@ -8,7 +8,7 @@ import { messageQuery } from "./components/message-search";
 import ChatInfoPanel from "./components/tab-active-panel/chat-info-panel";
 import { composerMarks, findEmojiByShortcode, getEmojiShortcode, groupMembers, mentionField, mentionQuery, searchEmojiShortcodes, searchMembers, selectMember, serializeMentions } from "./components/tab-active-panel/composer-input";
 import { ContactHeader, resolveMentionNavigation } from "./components/tab-active-panel/current-chat";
-import { previewBytes, saveZip, type Result } from "./components/tab-active-panel/media";
+import { clearMediaCaches, loadAttachmentMetadata, previewBytes, saveZip, type Result } from "./components/tab-active-panel/media";
 import { canChange, canForward, forwardRecipients, toggleID } from "./components/tab-active-panel/message-actions";
 import { formatText, getMessageHref, MessageText, splitMessageContent, splitMessageText } from "./components/tab-active-panel/message-text";
 import { canReadConversation, CurrentChatContext, intersectsViewport, mergeMessages, ReadBatches, visibleUnreadIds } from "./context/current-chat-provider";
@@ -16,7 +16,7 @@ import { ChatsContext, mergeChatUpdates, type Chat, type Contact, type Message }
 import { contactAliasKey, contactMatches, createContactLookup, resolveChatContact, resolveContactDisplayName, resolveGroupMention, resolveMentions, resolveMessageIdentity } from "./utils";
 
 const originalFetch = globalThis.fetch;
-afterEach(() => { globalThis.fetch = originalFetch; clearRequestCache(); });
+afterEach(() => { globalThis.fetch = originalFetch; clearRequestCache(); clearMediaCaches(); });
 
 const contact = (fields: Partial<Contact> & Pick<Contact, "id">): Contact => ({ displayName: "Unknown contact", contactAvatar: "", statusMessage: "", ...fields });
 const msg = (id: string, extra: Partial<Message> = {}): Message => ({ id, contactId: "sender", message: id, timestamp: 1, isSentFromUser: false, read: false, ...extra });
@@ -428,4 +428,49 @@ test("request revalidates GET responses with If-None-Match and reuses cached JSO
   expect(await request<{ count: number }>("/api/profile")).toEqual({ count: 1 });
   expect(await request<{ count: number }>("/api/profile")).toEqual({ count: 2 });
   expect(seenHeaders).toEqual([null, '"v1"', '"v1"']);
+});
+
+test("attachment metadata batches concurrent requests per chat and reuses cached entries", async () => {
+  const urls: string[] = [];
+  globalThis.fetch = (async (input) => {
+    urls.push(String(input));
+    return Response.json({
+      m1: { mime: "image/jpeg", size: 100, thumbnail: "YQ==" },
+      m2: { mime: "video/mp4", size: 200, thumbnail: "Yg==" },
+    });
+  }) as typeof fetch;
+
+  const [a, b, aDup] = await Promise.all([
+    loadAttachmentMetadata("chat@s.whatsapp.net", "m2"),
+    loadAttachmentMetadata("chat@s.whatsapp.net", "m1"),
+    loadAttachmentMetadata("chat@s.whatsapp.net", "m2"),
+  ]);
+  expect(urls).toHaveLength(1);
+  expect(urls[0]).toEndWith("/api/media/metadata?chatId=chat%40s.whatsapp.net&id=m1&id=m2");
+  expect(a).toEqual({ mime: "video/mp4", size: 200, thumbnail: "Yg==" });
+  expect(b).toEqual({ mime: "image/jpeg", size: 100, thumbnail: "YQ==" });
+  expect(aDup).toEqual(a);
+
+  // Subsequent lookups hit the in-memory LRU cache without another network request.
+  expect(await loadAttachmentMetadata("chat@s.whatsapp.net", "m1")).toEqual(b);
+  expect(urls).toHaveLength(1);
+});
+
+test("previewBytes caches downloaded blobs and saveZip reuses cached previews", async () => {
+  const calls: string[] = [];
+  globalThis.fetch = (async (input) => {
+    calls.push(String(input));
+    return new Response(png);
+  }) as typeof fetch;
+
+  const first = await previewBytes("chat", "m1");
+  const second = await previewBytes("chat", "m1");
+  expect(calls).toHaveLength(1);
+  expect(new Uint8Array(await first.arrayBuffer())).toEqual(png);
+  expect(new Uint8Array(await second.arrayBuffer())).toEqual(png);
+
+  const archives: Blob[] = [];
+  await saveZip("chat", [{ messageId: "m1", filename: "cached.png" }], () => {}, (b) => archives.push(b));
+  expect(calls).toHaveLength(1);
+  expect(archives).toHaveLength(1);
 });

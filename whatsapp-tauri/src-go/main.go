@@ -138,6 +138,7 @@ func newAPIMux() *http.ServeMux {
 	} {
 		mux.HandleFunc(pattern, withCORS(handler))
 	}
+	mux.HandleFunc("/api/media/metadata", localMedia(requirePaired(handleAttachmentMetadataBatch)))
 	mux.HandleFunc("/api/media/{messageId}", localMedia(requirePaired(handleAttachmentDownload)))
 	return mux
 }

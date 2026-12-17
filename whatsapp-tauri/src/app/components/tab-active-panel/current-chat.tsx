@@ -1,3 +1,4 @@
+import dynamic from "next/dynamic";
 import { FormEvent, memo, type ReactNode, type RefObject, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowDownIcon, CalendarBlankIcon, CameraIcon, CaretDownIcon, ChartBarHorizontalIcon, ClockCounterClockwiseIcon, DotsThreeVerticalIcon, ImagesIcon, InfoIcon, MagnifyingGlassIcon, MicrophoneIcon, PaperclipIcon, PaperPlaneRightIcon, PauseIcon, PlayIcon, PlusCircleIcon, PlusIcon, RecordIcon, TrashIcon, UserIcon, VideoCameraIcon, XIcon } from "@phosphor-icons/react";
 import { isTauri } from "@tauri-apps/api/core";
@@ -10,12 +11,13 @@ import { isUnreadInbound, useCurrentChat, useViewportReadMarking, useViewportScr
 import { type CurrentChatData } from "@/app/context/current-chat-provider";
 import { type Chat, ChatsContext, type Contact, type Message, TabContext, useChats, useContacts, useProfile } from "@/app/context/providers";
 import { findDirectChat, findParticipant, hasOpenModalOrMenu, hasOpenOverlay, isCtrlOnly, isImeEvent, isOverlayTarget, isPlainKey, isTextEntryTarget, normalizeJid, openPopover, resolveContactDisplayName, resolveGroupMention, resolveMentions, resolveMessageIdentity, restoreFocus } from "@/app/utils";
-import { ChatSearch } from "../message-search";
 import { Profile } from "../ui";
-import ChatInfoPanel from "./chat-info-panel";
 import ComposerInput, { serializeMentions, type Mention } from "./composer-input";
 import { MediaSelection } from "./media";
 import { MessageActions, MessageRow, QuotePreview, useActions } from "./message-actions";
+
+const ChatSearch = dynamic(() => import("../message-search").then((m) => m.ChatSearch), { ssr: false });
+const ChatInfoPanel = dynamic(() => import("./chat-info-panel"), { ssr: false });
 
 const INITIAL_ITEM_INDEX = 1_000_000;
 const EMPTY_CHATS: Chat[] = [];

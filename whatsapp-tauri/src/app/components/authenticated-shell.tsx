@@ -9,12 +9,20 @@ import * as Switch from "@radix-ui/react-switch";
 import CurrentChatProvider, { useCurrentChat } from "../context/current-chat-provider";
 import { ChatsProvider, ContactsProvider, ProfileProvider, RealtimeProvider, TabContext, TabProvider, useChats, useProfile, useTab } from "../context/providers";
 import { useAsyncAction } from "../utils";
-import CurrentChat from "./tab-active-panel/current-chat";
 import Chats from "./tab-panel/chats";
 import { Profile } from "./ui";
 
 const NewChatWindow = dynamic(() => import("./new-chat"), { ssr: false });
-const MemoizedCurrentChat = memo(CurrentChat);
+const MemoizedCurrentChat = memo(dynamic(() => import("./tab-active-panel/current-chat"), {
+  ssr: false,
+  loading: () => <div className="h-full w-full bg-rail" />,
+}));
+const EmptyChatPanel = () => (
+  <section className="flex h-full w-full flex-col items-center justify-center gap-4 bg-rail px-6 text-center text-white">
+    <svg aria-hidden="true" className="mb-3 w-40 text-secondary" viewBox="0 0 160 106" fill="none" stroke="currentColor" strokeWidth="3" strokeLinejoin="round"><rect x="22" y="8" width="116" height="80" rx="6" /><path d="M9 88h142l-6 8H15z" /><path className="text-accent" d="M61 65l3-10a19 19 0 1 1 7 8zM72 46l6 6 11-12" strokeLinecap="round" /></svg>
+    <h1 className="text-[32px] font-light">WaTauri</h1><p className="text-sm text-secondary">Select a chat to start messaging</p>
+  </section>
+);
 const TAB_ICONS = { chats: ChatTextIcon, status: CircleDashedIcon, channels: ChatCircleTextIcon, communities: UsersThreeIcon, settings: GearSixIcon, archived: ArchiveBoxIcon };
 const [WIDTH_KEY, MIN_W, ENABLED_KEY, PREVIEWS_KEY] = ["chat-list-width", 320, "desktop-notifications-enabled", "desktop-notification-previews-enabled"] as const;
 const maxWidth = (left: number) => Math.max(MIN_W, window.innerWidth - left - 420);
@@ -97,11 +105,14 @@ function TabIcon({ tab, selected }: { tab: keyof typeof TAB_ICONS; selected: boo
 
 function ShellLayout() {
   const { selectedTab, selectTab, topTabs } = useTab(), { profile: { avatarUrl } } = useProfile(), { chats: { complete } } = useChats();
+  const { chatId } = useCurrentChat();
   const [newChatOpen, setNewChatOpen] = useState(false);
+  const [chatPanelLoaded, setChatPanelLoaded] = useState(false);
   const chatListRef = useRef<HTMLDivElement>(null), newChatButtonRef = useRef<HTMLButtonElement>(null), resizeRef = useRef<{ element: HTMLDivElement; left: number; max: number } | null>(null);
   const showChats = selectedTab === "chats" || selectedTab === "archived";
   const unreadArchived = complete.filter((c) => c.archived && (c.unreadCount > 0 || c.unreadReminder)).length;
 
+  useEffect(() => { if (chatId) setChatPanelLoaded(true); }, [chatId]);
   useEffect(() => setNewChatOpen(false), [selectedTab]);
   const applyWidth = (el: HTMLDivElement, raw: number, max: number, sep?: HTMLElement, persist = false) => {
     const next = Math.min(Math.max(raw, MIN_W), max);
@@ -160,7 +171,7 @@ function ShellLayout() {
           }} />
       </div>
       <div className="relative min-w-0 flex-1">
-        <section id="active-chat-panel" tabIndex={-1} className={`absolute inset-0 bg-rail outline-none ${showChats ? "visible" : "pointer-events-none invisible"}`}><MemoizedCurrentChat /></section>
+        <section id="active-chat-panel" tabIndex={-1} className={`absolute inset-0 bg-rail outline-none ${showChats ? "visible" : "pointer-events-none invisible"}`}>{chatId || chatPanelLoaded ? <MemoizedCurrentChat /> : <EmptyChatPanel />}</section>
         {!showChats && <section className="absolute inset-0 flex flex-col items-center justify-center gap-4 bg-rail"><GearSixIcon className="size-16 text-secondary" /><p className="text-[28px] font-light capitalize text-white">{selectedTab}</p></section>}
       </div>
     </section>

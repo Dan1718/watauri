@@ -1,22 +1,139 @@
 /* eslint-disable @next/next/no-img-element */
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type MutableRefObject, type ReactNode } from "react";
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
-import { fetchAttachment, type AttachmentMetadata as Metadata } from "../../backend";
+import { fetchAttachment, fetchAttachmentMetadataBatch, type AttachmentMetadata as Metadata } from "../../backend";
 import { hasOpenModalOrMenu, isImeEvent, isOverlayTarget, isPlainKey, restoreFocus } from "../../utils";
 
 export type Item = { messageId: string; filename: string };
 export type Result = { id: string; error: string | null };
 type Batch = { chatId: string; items: Item[]; results: Result[]; running: boolean; error?: string };
 const LIMIT = 32 * 1024 * 1024;
+const METADATA_CACHE_MAX = 500;
+const METADATA_BATCH_LIMIT = 50;
+const PREVIEW_CACHE_MAX_ITEMS = 10;
+const PREVIEW_CACHE_MAX_BYTES = 16 * 1024 * 1024;
+const EMPTY_METADATA: Metadata = { size: 0, mime: "", thumbnail: null };
 const Selection = createContext<{ items: Item[]; toggle: (item: Item) => void } | null>(null);
 
+const metadataCache = new Map<string, Metadata>();
+const inFlightMetadata = new Map<string, Promise<Metadata>>();
+const pendingMetadataBatches = new Map<string, Map<string, Array<(value: Metadata) => void>>>();
+const previewCache = new Map<string, Blob>();
+let previewCacheBytes = 0;
+
+const mediaKey = (chatId: string, messageId: string) => `${chatId}\0${messageId}`;
+
+function getCachedMetadata(key: string) {
+  const cached = metadataCache.get(key);
+  if (!cached) return undefined;
+  metadataCache.delete(key);
+  metadataCache.set(key, cached);
+  return cached;
+}
+
+function setCachedMetadata(key: string, value: Metadata) {
+  metadataCache.delete(key);
+  if (metadataCache.size >= METADATA_CACHE_MAX) metadataCache.delete(metadataCache.keys().next().value!);
+  metadataCache.set(key, value);
+}
+
+function getCachedPreview(key: string) {
+  const cached = previewCache.get(key);
+  if (!cached) return undefined;
+  previewCache.delete(key);
+  previewCache.set(key, cached);
+  return cached;
+}
+
+function setCachedPreview(key: string, blob: Blob) {
+  if (blob.size === 0 || blob.size > PREVIEW_CACHE_MAX_BYTES) return;
+  const existing = previewCache.get(key);
+  if (existing) {
+    previewCache.delete(key);
+    previewCacheBytes -= existing.size;
+  }
+  while (previewCache.size >= PREVIEW_CACHE_MAX_ITEMS || previewCacheBytes + blob.size > PREVIEW_CACHE_MAX_BYTES) {
+    const oldestKey = previewCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    const oldest = previewCache.get(oldestKey)!;
+    previewCache.delete(oldestKey);
+    previewCacheBytes -= oldest.size;
+  }
+  previewCache.set(key, blob);
+  previewCacheBytes += blob.size;
+}
+
+export function clearMediaCaches() {
+  metadataCache.clear();
+  inFlightMetadata.clear();
+  pendingMetadataBatches.clear();
+  previewCache.clear();
+  previewCacheBytes = 0;
+}
+
+function flushMetadataBatch(chatId: string) {
+  const batch = pendingMetadataBatches.get(chatId);
+  if (!batch) return;
+  pendingMetadataBatches.delete(chatId);
+  const ids = Array.from(batch.keys());
+  for (let i = 0; i < ids.length; i += METADATA_BATCH_LIMIT) {
+    const chunk = ids.slice(i, i + METADATA_BATCH_LIMIT);
+    void fetchAttachmentMetadataBatch(chatId, chunk)
+      .then((map) => {
+        for (const id of chunk) {
+          const meta = map[id] ?? EMPTY_METADATA;
+          setCachedMetadata(mediaKey(chatId, id), meta);
+          for (const resolve of batch.get(id) ?? []) resolve(meta);
+        }
+      })
+      .catch(() => {
+        for (const id of chunk) {
+          for (const resolve of batch.get(id) ?? []) resolve(EMPTY_METADATA);
+        }
+      });
+  }
+}
+
+export function loadAttachmentMetadata(chatId: string, messageId: string): Promise<Metadata> {
+  const key = mediaKey(chatId, messageId);
+  const cached = getCachedMetadata(key);
+  if (cached) return Promise.resolve(cached);
+  const existing = inFlightMetadata.get(key);
+  if (existing) return existing;
+  const promise = isTauri()
+    ? invoke<Metadata>("attachment_metadata", { chatId, messageId })
+      .then((data) => { setCachedMetadata(key, data); return data; })
+      .catch(() => EMPTY_METADATA)
+    : new Promise<Metadata>((resolve) => {
+      let batch = pendingMetadataBatches.get(chatId);
+      if (!batch) {
+        batch = new Map();
+        pendingMetadataBatches.set(chatId, batch);
+        queueMicrotask(() => flushMetadataBatch(chatId));
+      }
+      const listeners = batch.get(messageId);
+      if (listeners) listeners.push(resolve);
+      else batch.set(messageId, [resolve]);
+    });
+  const tracked = promise.finally(() => { if (inFlightMetadata.get(key) === tracked) inFlightMetadata.delete(key); });
+  inFlightMetadata.set(key, tracked);
+  return tracked;
+}
+
 export async function previewBytes(chatId: string, messageId: string) {
+  const key = mediaKey(chatId, messageId);
+  const cached = getCachedPreview(key);
+  if (cached) return cached;
   const res = await fetchAttachment(chatId, messageId);
   if (!res.body || Number(res.headers.get("Content-Length")) > LIMIT) { await res.body?.cancel(); throw new Error("Preview exceeds 32 MiB"); }
   const reader = res.body.getReader(), chunks: BlobPart[] = [];
   for (let size = 0; ;) {
     const { done, value } = await reader.read();
-    if (done) return new Blob(chunks);
+    if (done) {
+      const blob = new Blob(chunks);
+      setCachedPreview(key, blob);
+      return blob;
+    }
     if ((size += value.length) > LIMIT) { await reader.cancel(); throw new Error("Preview exceeds 32 MiB"); }
     chunks.push(value);
   }
@@ -28,7 +145,13 @@ function download(blob: Blob, filename: string) {
   setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
 }
 
-export const saveFile = async (chatId: string, item: Item) => download(await (await fetchAttachment(chatId, item.messageId)).blob(), item.filename);
+export async function saveFile(chatId: string, item: Item) {
+  const key = mediaKey(chatId, item.messageId);
+  const cached = getCachedPreview(key);
+  const blob = cached ?? await (await fetchAttachment(chatId, item.messageId)).blob();
+  if (!cached) setCachedPreview(key, blob);
+  download(blob, item.filename);
+}
 
 export async function saveZip(chatId: string, files: Item[], progress: (result: Result) => void, save = download) {
   const { Zip, ZipPassThrough } = await import("fflate");
@@ -36,7 +159,8 @@ export async function saveZip(chatId: string, files: Item[], progress: (result: 
   const zip = new Zip((error, chunk, final) => { if (error) throw error; chunks.push(new Blob([chunk])); if (final) save(new Blob(chunks, { type: "application/zip" }), "attachments.zip"); });
   for (const { messageId, filename } of files) {
     let bytes: ArrayBuffer;
-    try { bytes = await (await fetchAttachment(chatId, messageId)).arrayBuffer(); }
+    const cached = getCachedPreview(mediaKey(chatId, messageId));
+    try { bytes = cached ? await cached.arrayBuffer() : await (await fetchAttachment(chatId, messageId)).arrayBuffer(); }
     catch (error) { const r = { id: messageId, error: String(error) }; results.push(r); progress(r); continue; }
     const base = filename.replace(/[\\/:*?"<>|]/g, "_").replace(/^\.+$/, "_") || "attachment";
     let name = base;
@@ -104,13 +228,19 @@ export function MediaSelection({ chatId, children, header, escapeRef }: { chatId
 
 export function MediaPreview({ chatId, messageId, filename, kind }: Item & { chatId: string; kind: string }) {
   const selection = useContext(Selection);
-  const [metadata, setMetadata] = useState<Metadata>(), [url, setUrl] = useState<string>(), [loading, setLoading] = useState(false), [failed, setFailed] = useState(false);
+  const [metadata, setMetadata] = useState<Metadata | undefined>(() => getCachedMetadata(mediaKey(chatId, messageId)));
+  const [url, setUrl] = useState<string>(), [loading, setLoading] = useState(false), [failed, setFailed] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null), active = useRef(false), oversized = (metadata?.size ?? 0) > LIMIT;
 
   useEffect(() => {
     active.current = true;
-    const req = isTauri() ? invoke<Metadata>("attachment_metadata", { chatId, messageId }) : fetchAttachment(chatId, messageId, true).then((r) => r.json() as Promise<Metadata>);
-    req.then((d) => { if (active.current) setMetadata(d); }).catch(() => { if (active.current) setMetadata({ size: 0, mime: "", thumbnail: null }); });
+    const cached = getCachedMetadata(mediaKey(chatId, messageId));
+    if (cached) {
+      setMetadata(cached);
+    } else {
+      setMetadata(undefined);
+      void loadAttachmentMetadata(chatId, messageId).then((d) => { if (active.current) setMetadata(d); });
+    }
     return () => { active.current = false; };
   }, [chatId, messageId]);
   useEffect(() => () => { if (url) URL.revokeObjectURL(url); }, [url]);

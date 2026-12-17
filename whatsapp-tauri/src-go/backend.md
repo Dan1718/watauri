@@ -74,6 +74,7 @@ Sends text or a staged attachment (`mediaId` from `POST /api/media/upload`) with
 
 ## Media
 - `POST /api/media/upload`: `multipart/form-data` with `file` (non-empty, ≤32 MiB, max 8 concurrent slots, 10m TTL); returns `201 {"id":"..."}`.
+- `GET /api/media/metadata?chatId={chatId}&id=...`: loopback-only batch lookup for up to 50 attachment IDs in a chat. Returns a `{[messageId]: {mime, size, thumbnail}}` map from local SQLite with gzip compression, `ETag`, and `304` revalidation.
 - `GET /api/media/{messageId}?chatId={chatId}`: loopback-only (desktop or localhost:3000/1420). Add `&preview=metadata` for local SQLite `{mime, size, thumbnail}` without downloading from WhatsApp; otherwise serves from a bounded 128 MiB local `media-cache/` (populated on download and outgoing upload) or downloads from WhatsApp and streams with `Content-Disposition: attachment`, `ETag`, and `304` revalidation.
 
 ## Real-time Events (`GET /api/events`)

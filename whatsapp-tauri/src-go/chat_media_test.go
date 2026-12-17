@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -259,6 +260,60 @@ func TestLocalPreviewMetadata(t *testing.T) {
 	rec = httptest.NewRecorder()
 	localMedia(handleAttachmentDownload)(rec, req)
 	failIf(t, rec.Code != 403, rec.Code)
+}
+
+func TestAttachmentMetadataBatch(t *testing.T) {
+	newTestStore(t)
+	thumb1 := bytes.Repeat([]byte("a"), 300)
+	thumb2 := bytes.Repeat([]byte("b"), 300)
+	_, _, name1, p1 := attachmentFromMessage(&waE2E.Message{ImageMessage: &waE2E.ImageMessage{DirectPath: proto.String("/p1"), Mimetype: proto.String("image/jpeg"), FileLength: proto.Uint64(1234), JPEGThumbnail: thumb1}}, true)
+	_, _, name2, p2 := attachmentFromMessage(&waE2E.Message{VideoMessage: &waE2E.VideoMessage{DirectPath: proto.String("/p2"), Mimetype: proto.String("video/mp4"), FileLength: proto.Uint64(5678), JPEGThumbnail: thumb2}}, true)
+	insertMsg(t, Message{ID: "m1", ChatJID: "c1", SenderID: "s", Timestamp: "2026-01-01T00:00:00Z", Status: "received", MediaType: "image", AttachmentName: name1, MediaPayload: p1}, false)
+	insertMsg(t, Message{ID: "m2", ChatJID: "c1", SenderID: "s", Timestamp: "2026-01-01T00:01:00Z", Status: "received", MediaType: "video", AttachmentName: name2, MediaPayload: p2}, false)
+	insertMsg(t, Message{ID: "other", ChatJID: "c2", SenderID: "s", Timestamp: "2026-01-01T00:02:00Z", Status: "received", MediaType: "image", AttachmentName: name1, MediaPayload: p1}, false)
+
+	handler := localMedia(handleAttachmentMetadataBatch)
+	req := httptest.NewRequest("GET", "http://127.0.0.1:8090/api/media/metadata?chatId=c1&id=m1&id=m2&id=other&id=m1", nil)
+	req.RemoteAddr = "127.0.0.1:4567"
+	rec := httptest.NewRecorder()
+	handler(rec, req)
+	failIf(t, rec.Code != 200, rec.Code, rec.Body.String())
+	var got map[string]attachmentMetadata
+	failIf(t, json.Unmarshal(rec.Body.Bytes(), &got) != nil, rec.Body.String())
+	eq(t, len(got), 2)
+	eq(t, got["m1"].Mime, "image/jpeg")
+	eq(t, got["m1"].Size, uint64(1234))
+	failIf(t, !bytes.Equal(got["m1"].Thumbnail, thumb1), "m1 thumb mismatch")
+	eq(t, got["m2"].Mime, "video/mp4")
+	eq(t, got["m2"].Size, uint64(5678))
+	etag := rec.Header().Get("ETag")
+	failIf(t, etag == "", "expected ETag on batch metadata response")
+
+	// Matching If-None-Match returns 304 Not Modified with empty body.
+	req304 := httptest.NewRequest("GET", "http://127.0.0.1:8090/api/media/metadata?chatId=c1&id=m1&id=m2&id=other", nil)
+	req304.RemoteAddr = "127.0.0.1:4567"
+	req304.Header.Set("If-None-Match", etag)
+	rec304 := httptest.NewRecorder()
+	handler(rec304, req304)
+	eq(t, rec304.Code, http.StatusNotModified)
+	eq(t, rec304.Body.Len(), 0)
+
+	// Over 50 IDs returns 400.
+	q := "chatId=c1"
+	for i := range 51 {
+		q += fmt.Sprintf("&id=m%d", i)
+	}
+	reqLimit := httptest.NewRequest("GET", "http://127.0.0.1:8090/api/media/metadata?"+q, nil)
+	reqLimit.RemoteAddr = "127.0.0.1:4567"
+	recLimit := httptest.NewRecorder()
+	handler(recLimit, reqLimit)
+	eq(t, recLimit.Code, http.StatusBadRequest)
+
+	// Cross-site requests remain blocked by localMedia.
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
+	recBlocked := httptest.NewRecorder()
+	handler(recBlocked, req)
+	eq(t, recBlocked.Code, http.StatusForbidden)
 }
 
 func TestBrowserMediaAccess(t *testing.T) {

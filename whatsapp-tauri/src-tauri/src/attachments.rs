@@ -1,6 +1,12 @@
-use std::{io::Write, path::Path, time::Duration};
+use std::{io::Write, path::Path, sync::OnceLock, time::Duration};
 use tauri::{AppHandle, Url};
 use tauri_plugin_dialog::DialogExt;
+
+static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+
+fn http_client() -> &'static reqwest::Client {
+    CLIENT.get_or_init(reqwest::Client::new)
+}
 
 #[tauri::command]
 pub async fn save_attachment(
@@ -44,7 +50,7 @@ async fn fetch(
     if metadata {
         url.query_pairs_mut().append_pair("preview", "metadata");
     }
-    let response = reqwest::Client::new()
+    let response = http_client()
         .get(url)
         .timeout(Duration::from_secs(330))
         .send()

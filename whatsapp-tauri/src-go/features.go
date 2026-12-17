@@ -1087,6 +1087,90 @@ func localMedia(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+type attachmentMetadata struct {
+	Mime      string `json:"mime"`
+	Size      uint64 `json:"size"`
+	Thumbnail []byte `json:"thumbnail"`
+}
+
+func extractAttachmentMetadata(wire *waE2E.Message, media downloadableAttachment) attachmentMetadata {
+	thumb := wire.GetImageMessage().GetJPEGThumbnail()
+	if thumb == nil {
+		thumb = wire.GetVideoMessage().GetJPEGThumbnail()
+	}
+	ct, _, _ := mime.ParseMediaType(media.GetMimetype())
+	return attachmentMetadata{Mime: ct, Size: media.GetFileLength(), Thumbnail: thumb}
+}
+
+func handleAttachmentMetadataBatch(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		writeJSONError(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	serveAPI(w, r, "", func() (any, error) {
+		if store == nil {
+			return nil, apiError{http.StatusServiceUnavailable, "WhatsApp is unavailable"}
+		}
+		chatID := strings.TrimSpace(r.URL.Query().Get("chatId"))
+		if chatID == "" {
+			return nil, apiError{http.StatusBadRequest, "missing chatId"}
+		}
+		rawIDs := r.URL.Query()["id"]
+		ids := make([]string, 0, len(rawIDs))
+		seen := make(map[string]struct{}, len(rawIDs))
+		for _, id := range rawIDs {
+			if id == "" {
+				continue
+			}
+			if _, ok := seen[id]; ok {
+				continue
+			}
+			seen[id] = struct{}{}
+			ids = append(ids, id)
+		}
+		if len(ids) > 50 {
+			return nil, apiError{http.StatusBadRequest, "too many attachment IDs"}
+		}
+		w.Header().Set("Cache-Control", "private, max-age=86400")
+		out := make(map[string]attachmentMetadata, len(ids))
+		if len(ids) == 0 {
+			return out, nil
+		}
+		encoded, err := json.Marshal(ids)
+		if err != nil {
+			return nil, apiError{http.StatusInternalServerError, "could not load attachment metadata"}
+		}
+		rows, err := store.db.QueryContext(r.Context(),
+			`SELECT id, media_payload FROM messages WHERE chat_jid = ? AND media_payload IS NOT NULL AND id IN (SELECT value FROM json_each(?))`,
+			chatID, string(encoded))
+		if err != nil {
+			return nil, apiError{http.StatusInternalServerError, "could not load attachment metadata"}
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id string
+			var payload []byte
+			if err := rows.Scan(&id, &payload); err != nil {
+				return nil, apiError{http.StatusInternalServerError, "could not load attachment metadata"}
+			}
+			var wire waE2E.Message
+			if proto.Unmarshal(payload, &wire) != nil {
+				continue
+			}
+			_, _, _, media := getAttachment(&wire)
+			if media == nil {
+				continue
+			}
+			out[id] = extractAttachmentMetadata(&wire, media)
+		}
+		if err := rows.Err(); err != nil {
+			return nil, apiError{http.StatusInternalServerError, "could not load attachment metadata"}
+		}
+		return out, nil
+	})
+}
+
 func handleAttachmentDownload(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
@@ -1113,13 +1197,8 @@ func handleAttachmentDownload(w http.ResponseWriter, r *http.Request) {
 			return nil, apiError{http.StatusNotFound, "attachment is unavailable"}
 		}
 		if r.URL.Query().Get("preview") == "metadata" {
-			thumb := wire.GetImageMessage().GetJPEGThumbnail()
-			if thumb == nil {
-				thumb = wire.GetVideoMessage().GetJPEGThumbnail()
-			}
-			ct, _, _ := mime.ParseMediaType(media.GetMimetype())
 			w.Header().Set("Cache-Control", "private, max-age=86400")
-			return map[string]any{"mime": ct, "thumbnail": thumb, "size": media.GetFileLength()}, nil
+			return extractAttachmentMetadata(&wire, media), nil
 		}
 		cacheKey := mediaCacheKey(chatID, messageID, media)
 		etag := fmt.Sprintf(`"%s"`, cacheKey)

@@ -114,6 +114,11 @@ export async function fetchAttachment(chatId: string, messageId: string, metadat
   if (!res.ok) { const d = await res.json().catch(() => null); throw new Error(d?.error || `Attachment request failed (${res.status})`); }
   return res;
 }
+export function fetchAttachmentMetadataBatch(chatId: string, messageIds: string[]) {
+  const params = new URLSearchParams({ chatId });
+  for (const id of [...messageIds].sort()) params.append("id", id);
+  return request<Record<string, AttachmentMetadata>>(`/api/media/metadata?${params}`);
+}
 export async function forwardMessages(chat: string, messageIds: string[], recipients: string[]) {
   const res = await fetch(`${API_BASE}${chatUrl(chat, "/forward")}`, jsonInit({ messageIds, recipients }));
   const result = await res.json();

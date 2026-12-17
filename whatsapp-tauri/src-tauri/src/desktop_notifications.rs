@@ -182,7 +182,11 @@ struct MessageNotification {
 
 async fn watch_messages(app: AppHandle, client: reqwest::Client) {
     loop {
-        if let Ok(response) = client.get(format!("{BACKEND}/api/events")).send().await {
+        if let Ok(response) = client
+            .get(format!("{BACKEND}/api/events?filter=incoming"))
+            .send()
+            .await
+        {
             if let Ok(response) = response.error_for_status() {
                 let mut events = response.bytes_stream().eventsource();
                 while let Some(Ok(event)) = events.next().await {

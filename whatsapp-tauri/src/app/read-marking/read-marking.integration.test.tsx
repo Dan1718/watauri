@@ -266,3 +266,34 @@ test("in-chat media filters find captionless messages and open the selected hit"
   expect(hit.textContent).toContain("audio"); await act(async () => hit.click());
   expect(current.searchTarget?.id).toBe("a-2"); expect(closed).toBe(true); expect(requests).toEqual([]);
 });
+test("connected SSE caches group rosters across switches and ignores unrelated meta scopes", async () => {
+  const events = new EventTarget();
+  let triggerOpen!: () => void;
+  Object.defineProperty(globalThis, "EventSource", {
+    configurable: true,
+    value: class {
+      onopen: (() => void) | null = null;
+      addEventListener = events.addEventListener.bind(events);
+      removeEventListener = events.removeEventListener.bind(events);
+      close() {}
+      constructor() { triggerOpen = () => this.onopen?.(); }
+    },
+  });
+  const queries: string[] = [];
+  wrapFetch(async (url, init, base, input) => {
+    if (url.pathname !== "/api/chats") return base(input, init);
+    queries.push(url.search);
+    const group = { ...backendChat("a"), isGroup: true, name: "Group A" };
+    return url.searchParams.has("summary") ? Response.json([group, backendChat("b")]) : Response.json([{ ...group, participants: [{ id: "123@lid", name: "Alex", isSaved: true }] }]);
+  });
+  await render();
+  await act(async () => triggerOpen());
+  expect(queries).toEqual(["?summary=1"]);
+  await open("a"); expect(queries).toEqual(["?summary=1", "?id=a"]);
+  await open("b"); await open("a");
+  expect(queries).toEqual(["?summary=1", "?id=a"]);
+  await act(async () => { events.dispatchEvent(new MessageEvent("chat", { data: JSON.stringify({ chatId: "a", scope: "meta" }) })); });
+  expect(queries).toEqual(["?summary=1", "?id=a", "?summary=1&id=a"]);
+  await act(async () => { events.dispatchEvent(new MessageEvent("chat", { data: JSON.stringify({ chatId: "a", scope: "roster" }) })); });
+  expect(queries).toEqual(["?summary=1", "?id=a", "?summary=1&id=a", "?summary=1&id=a", "?id=a"]);
+});

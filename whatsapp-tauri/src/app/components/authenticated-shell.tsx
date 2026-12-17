@@ -167,9 +167,13 @@ function ShellLayout() {
   );
 }
 
-export default function AuthenticatedShell({ connectionStatus }: { connectionStatus: string }) {
+export default function AuthenticatedShell({ connectionStatus, onAuthChange, onRealtimeStateChange }: {
+  connectionStatus: string;
+  onAuthChange?: (auth: { status: string; qr: string; paired: boolean; error: string }) => void;
+  onRealtimeStateChange?: (connected: boolean) => void;
+}) {
   return (
-    <ProfileProvider><TabProvider><RealtimeProvider><ContactsProvider><ChatsProvider>
+    <ProfileProvider><TabProvider><RealtimeProvider onAuthChange={onAuthChange} onConnectionChange={onRealtimeStateChange}><ContactsProvider><ChatsProvider>
       <CurrentChatProvider canUseWhatsApp={connectionStatus === "connected"}>
         <NotificationChatRouter />
         {connectionStatus !== "connected" && (

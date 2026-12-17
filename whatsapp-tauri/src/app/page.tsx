@@ -10,10 +10,18 @@ type AuthStatus = { status: string; qr: string; paired: boolean; error: string }
 
 export default function Home() {
   const [auth, setAuth] = useState<AuthStatus | null>(null);
+  const [sseConnected, setSseConnected] = useState(false);
+  const stopPolling = Boolean(auth?.paired) && sseConnected;
+
   useEffect(() => {
+    if (stopPolling) return;
     let active = true, timer: ReturnType<typeof setTimeout>, pairingRequested = false;
     async function refresh() {
       let delay = 2000;
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+        if (active) timer = setTimeout(() => void refresh(), delay);
+        return;
+      }
       try {
         const cur = await request<AuthStatus>("/api/auth/status");
         if (!active) return;
@@ -28,13 +36,15 @@ export default function Home() {
         if (active) setAuth((prev) => ({ paired: prev?.paired ?? false, status: "waiting for backend", qr: "", error: "" }));
       } finally { if (active) timer = setTimeout(() => void refresh(), delay); }
     }
+    const onVisibility = () => { if (document.visibilityState === "visible") { clearTimeout(timer); void refresh(); } };
+    document.addEventListener("visibilitychange", onVisibility);
     void refresh();
-    return () => { active = false; clearTimeout(timer); };
-  }, []);
+    return () => { active = false; clearTimeout(timer); document.removeEventListener("visibilitychange", onVisibility); };
+  }, [stopPolling]);
 
   if (!auth) return <main className="grid h-full place-items-center bg-panel text-white" role="status">Starting WaTauri…</main>;
   if (!auth.paired && auth.error) return <main className="grid h-full place-items-center bg-panel px-6 text-center text-white" role="status">{auth.error}</main>;
-  if (auth.paired) return <AuthenticatedShell connectionStatus={auth.status} />;
+  if (auth.paired) return <AuthenticatedShell connectionStatus={auth.status} onAuthChange={setAuth} onRealtimeStateChange={setSseConnected} />;
 
   return (
     <main className="grid h-full w-full place-items-center overflow-y-auto bg-panel p-5 text-white">

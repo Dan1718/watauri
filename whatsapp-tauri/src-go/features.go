@@ -237,7 +237,7 @@ func (s *UserDataStore) changeMessage(chat string, c messageChange) error {
 	})
 	if err == nil {
 		realtimeHub.Publish(RealtimeEvent{Type: "message", ChatID: chat, MessageIDs: []string{c.ID}})
-		realtimeHub.Publish(RealtimeEvent{Type: "chat", ChatID: chat})
+		realtimeHub.Publish(RealtimeEvent{Type: "chat", Scope: "meta", ChatID: chat})
 	}
 	return err
 }
@@ -740,7 +740,7 @@ func handlePins(w http.ResponseWriter, r *http.Request, chat string) {
 		if err = store.applyPin(chat, wire, now); err != nil {
 			return nil, apiError{http.StatusInternalServerError, "Could not save pin"}
 		}
-		realtimeHub.Publish(RealtimeEvent{Type: "chat", ChatID: chat})
+		realtimeHub.Publish(RealtimeEvent{Type: "chat", Scope: "pins", ChatID: chat})
 		return true, nil
 	})
 }
@@ -1199,11 +1199,11 @@ func sleepContext(ctx context.Context, d time.Duration) bool {
 	}
 }
 func publishAvatarEvent(jid types.JID, group bool) {
-	evType := "contact"
+	ev := RealtimeEvent{Type: "contact", ChatID: jid.String()}
 	if group {
-		evType = "chat"
+		ev = RealtimeEvent{Type: "chat", Scope: "meta", ChatID: jid.String()}
 	}
-	realtimeHub.Publish(RealtimeEvent{Type: evType, ChatID: jid.String()})
+	realtimeHub.Publish(ev)
 }
 func allowedAvatarHost(host string) bool {
 	h := "." + strings.ToLower(strings.TrimSuffix(host, "."))

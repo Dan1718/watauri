@@ -281,12 +281,14 @@ type RealtimeEvent struct {
 	SyncState    string       `json:"syncState,omitempty"`
 	Metrics      *SyncMetrics `json:"metrics,omitempty"`
 	Type         string       `json:"type,omitempty"`
+	Scope        string       `json:"scope,omitempty"`
 	ChatID       string       `json:"chatId,omitempty"`
 	MessageIDs   []string     `json:"messageIds,omitempty"`
 	ClientSendID string       `json:"clientSendId,omitempty"`
 	Incoming     bool         `json:"incoming,omitempty"`
 	Progress     *int         `json:"progress,omitempty"`
 	SyncType     string       `json:"syncType,omitempty"`
+	Auth         *authState   `json:"auth,omitempty"`
 }
 
 type EventHub struct {
@@ -1099,7 +1101,7 @@ func handleChatBoolFlag(w http.ResponseWriter, r *http.Request, chatID, field, e
 		} else if err != nil {
 			return nil, apiError{http.StatusInternalServerError, errMsg}
 		}
-		realtimeHub.Publish(RealtimeEvent{Type: "chat", ChatID: chatID})
+		realtimeHub.Publish(RealtimeEvent{Type: "chat", Scope: "meta", ChatID: chatID})
 		return nil, nil
 	})
 }

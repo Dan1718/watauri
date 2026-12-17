@@ -665,3 +665,19 @@ func TestSlimSummaryChatsScopedContactsAndVersionCache(t *testing.T) {
 	_, ok = store.cachedWAVersion(time.Hour)
 	failIf(t, ok, "cleared version still cached")
 }
+
+func TestScopedRealtimeEventsAndAuthPush(t *testing.T) {
+	newTestStore(t)
+	withTempWA(t, &WAManager{store: store, status: "connected", paired: true})
+	updates, unsub := realtimeHub.Subscribe()
+	defer unsub()
+
+	must(t, store.UpsertChat(Chat{ID: "1@g.us", IsGroup: true}))
+	eq(t, doReq(handleMessages, http.MethodPost, "/api/chats/1@g.us/mute", `{"muted":true}`).Code, http.StatusNoContent)
+	ev := <-updates
+	failf(t, ev.Type != "chat" || ev.Scope != "meta" || ev.ChatID != "1@g.us", "mute event=%+v", ev)
+
+	wa.endSession()
+	authEv := <-updates
+	failf(t, authEv.Type != "auth" || authEv.Auth == nil || authEv.Auth.Status != "session_ended" || authEv.Auth.Paired, "auth event=%+v", authEv)
+}

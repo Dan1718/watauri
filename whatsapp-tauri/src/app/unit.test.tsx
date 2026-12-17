@@ -325,9 +325,16 @@ test("finds a shortcode at the caret and includes the suffix when editing it", (
   expect(getEmojiShortcode("say :+1:", 8)).toEqual({ query: "+1", closed: true, start: 4, end: 8 });
 });
 test("leaves URLs, timestamps and ordinary colon punctuation alone", () => { for (const t of ["https://example.com", "12:30", "word:smile", "note: ", ":"]) expect(getEmojiShortcode(t, t.length)).toBeNull(); });
-test("ranks exact matches first and resolves aliases to Unicode", () => {
+test("ranks exact matches first and resolves aliases to Unicode", async () => {
   expect(searchEmojiShortcodes("smile")[0]).toEqual({ shortcode: "smile", native: "😄" }); expect(searchEmojiShortcodes("thumbsup")).toEqual([{ shortcode: "thumbsup", native: "👍" }]);
   expect(findEmojiByShortcode("+1")).toBe("👍"); expect(findEmojiByShortcode("constructor")).toBeUndefined();
+  const { default: fullEmojiData } = await import("@emoji-mart/data/sets/15/native.json");
+  for (const [id, entry] of Object.entries(fullEmojiData.emojis)) {
+    expect(findEmojiByShortcode(id)).toBe(entry.skins[0].native);
+  }
+  for (const [alias, target] of Object.entries(fullEmojiData.aliases)) {
+    expect(findEmojiByShortcode(alias)).toBe(fullEmojiData.emojis[target as keyof typeof fullEmojiData.emojis].skins[0].native);
+  }
 });
 
 const maya = { jid: "123@lid", name: "Maya Rao" }, sam = { jid: "456@s.whatsapp.net", name: "Sam" };

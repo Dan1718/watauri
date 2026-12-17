@@ -1,12 +1,12 @@
 import { history, historyKeymap, invertedEffects } from "@codemirror/commands";
 import { Compartment, EditorState, Prec, StateEffect, StateField, Transaction, type Range } from "@codemirror/state";
 import { Decoration, EditorView, keymap, placeholder, type DecorationSet } from "@codemirror/view";
-import data from "@emoji-mart/data/sets/15/native.json";
 import { SmileyIcon } from "@phosphor-icons/react";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CurrentChatContacts } from "../../context/current-chat-provider";
 import { isImeEvent, isPlainKey, normalizeJid, resolveContactDisplayName } from "../../utils";
 import { Profile } from "../ui";
+import shortcodesData from "./emoji-shortcodes.json";
 import { codeBlocks, inlineTokens, linePrefix } from "./message-text";
 
 export function composerMarks(text: string) {
@@ -55,8 +55,8 @@ export const toggleStyle = (marker: string) => (view: EditorView) => {
   return true;
 };
 
-const emojis: Record<string, (typeof data.emojis)[keyof typeof data.emojis] | undefined> = data.emojis;
-const aliases: Record<string, string | undefined> = data.aliases;
+const emojis: Record<string, string | undefined> = shortcodesData.emojis;
+const aliases: Record<string, string | undefined> = shortcodesData.aliases;
 const shortcodes = [...Object.keys(emojis), ...Object.keys(aliases)];
 
 export function getEmojiShortcode(text: string, caret: number) {
@@ -68,7 +68,7 @@ export function getEmojiShortcode(text: string, caret: number) {
 
 export function findEmojiByShortcode(shortcode: string) {
   const id = Object.hasOwn(aliases, shortcode) ? aliases[shortcode] : shortcode;
-  return id && Object.hasOwn(emojis, id) ? emojis[id]?.skins[0].native : undefined;
+  return id && Object.hasOwn(emojis, id) ? emojis[id] : undefined;
 }
 
 export function searchEmojiShortcodes(query: string) {
@@ -146,7 +146,7 @@ export function EmojiPicker({ id, onSelect, onDismiss, inline }: { inline?: bool
     const parent = container.current;
     if (!parent) return;
     let disposed = false;
-    void import("emoji-mart").then(({ Picker }) => {
+    void Promise.all([import("emoji-mart"), import("@emoji-mart/data/sets/15/native.json")]).then(([{ Picker }, { default: data }]) => {
       if (disposed) return;
       const picker = new Picker({ data, set: "native", theme: "dark", autoFocus: true, skinTonePosition: "search", onEmojiSelect: ({ native }: { native: string }) => callbacks.current.onSelect(native) }) as unknown as HTMLElement;
       picker.style.cssText = "height: min(400px, calc(100dvh - 130px)); width: 100%; --rgb-accent: 0, 168, 132;";

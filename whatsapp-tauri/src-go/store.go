@@ -169,10 +169,10 @@ func (r *sqlRun) do(err error) {
 
 type messageCursor struct {
 	Version        int    `json:"v"`
-	Mode           string `json:"mode"`
-	TimestampEpoch int64  `json:"timestampEpoch,omitempty"`
-	ID             string `json:"id,omitempty"`
-	Revision       int64  `json:"revision,omitempty"`
+	Mode           string `json:"m"`
+	TimestampEpoch int64  `json:"t,omitempty"`
+	ID             string `json:"i,omitempty"`
+	Revision       int64  `json:"r,omitempty"`
 }
 
 type messageNotification struct {
@@ -347,6 +347,7 @@ func (s *UserDataStore) migrate() error {
 			CREATE INDEX IF NOT EXISTS participant_departures_user_idx ON participant_departures(user_jid);
 			CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(text, content=messages, content_rowid=rowid);
 			CREATE TABLE IF NOT EXISTS cache_account(singleton INTEGER PRIMARY KEY CHECK (singleton = 1), jid TEXT NOT NULL);
+			CREATE TABLE IF NOT EXISTS wa_version(singleton INTEGER PRIMARY KEY CHECK (singleton = 1), major INTEGER NOT NULL, minor INTEGER NOT NULL, patch INTEGER NOT NULL, fetched_at INTEGER NOT NULL);
 			DROP TRIGGER IF EXISTS messages_ai; DROP TRIGGER IF EXISTS messages_ad; DROP TRIGGER IF EXISTS messages_au;
 		`)
 		for _, spec := range []string{
@@ -532,6 +533,36 @@ func (s *UserDataStore) applyChatArchive(jid types.JID, archived bool, changed i
 }
 func (s *UserDataStore) applyChatPin(jid types.JID, pinned bool, changed int64) error {
 	return s.applyChatState(jid, `INSERT INTO chats(jid,is_group,is_pinned,pin_changed_at) VALUES(?,?,?,?) ON CONFLICT(jid) DO UPDATE SET is_pinned=excluded.is_pinned,pin_changed_at=excluded.pin_changed_at WHERE excluded.pin_changed_at>chats.pin_changed_at`, pinned, max(changed, 1))
+}
+func (s *UserDataStore) getReceiptSettings() (bool, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var enabled bool
+	err := s.db.QueryRow("SELECT enabled FROM receipt_settings WHERE singleton=1").Scan(&enabled)
+	return enabled, err
+}
+func (s *UserDataStore) cachedWAVersion(maxAge time.Duration) ([3]uint32, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var maj, min, pat uint32
+	var fetched int64
+	if err := s.db.QueryRow("SELECT major, minor, patch, fetched_at FROM wa_version WHERE singleton=1").Scan(&maj, &min, &pat, &fetched); err != nil {
+		return [3]uint32{}, false
+	}
+	if time.Since(time.Unix(fetched, 0)) > maxAge {
+		return [3]uint32{}, false
+	}
+	return [3]uint32{maj, min, pat}, true
+}
+func (s *UserDataStore) saveWAVersion(v [3]uint32) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, _ = s.db.Exec("INSERT INTO wa_version(singleton,major,minor,patch,fetched_at) VALUES(1,?,?,?,?) ON CONFLICT(singleton) DO UPDATE SET major=excluded.major,minor=excluded.minor,patch=excluded.patch,fetched_at=excluded.fetched_at", v[0], v[1], v[2], time.Now().Unix())
+}
+func (s *UserDataStore) clearWAVersion() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, _ = s.db.Exec("DELETE FROM wa_version")
 }
 func (s *UserDataStore) setReceiptSettings(enabled bool) error {
 	return s.withTx(context.Background(), func(tx *sql.Tx) error {
@@ -736,26 +767,46 @@ func upsertJIDMappingTx(tx *sql.Tx, lidJID, phoneJID string, start time.Time) er
 	return r.err
 }
 
+func truncatePreview(s string, maxRunes int) string {
+	n := 0
+	for i := range s {
+		if n == maxRunes {
+			return s[:i]
+		}
+		n++
+	}
+	return s
+}
+
 func (s *UserDataStore) queryChats(ctx context.Context, ids []string, participants bool) ([]Chat, error) {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
+	rxCols := `'', '[]'`
+	if participants {
+		rxCols = reactionColumns
+	}
+	nowMS := time.Now().UnixMilli()
 	q := `SELECT c.jid, c.name, c.avatar,
-		m.id, COALESCE(m.chat_jid,''), COALESCE(m.sender_jid,''), COALESCE(m.text,''), COALESCE(m.timestamp,''), COALESCE(m.status,''), COALESCE(m.media_type,''), COALESCE(m.is_from_me,0), COALESCE(m.mentioned_jids,''), COALESCE(m.group_mentions,'[]'), COALESCE(m.mentions_everyone,0), COALESCE(m.change_kind,''), ` + reactionColumns + `,
+		m.id, COALESCE(m.chat_jid,''), COALESCE(m.sender_jid,''), COALESCE(m.text,''), COALESCE(m.timestamp,''), COALESCE(m.status,''), COALESCE(m.media_type,''), COALESCE(m.is_from_me,0), COALESCE(m.mentioned_jids,''), COALESCE(m.group_mentions,'[]'), COALESCE(m.mentions_everyone,0), COALESCE(m.change_kind,''), ` + rxCols + `,
 		` + unreadCountSQL + `, COALESCE(c.is_group,0),
 		CASE WHEN COALESCE(c.is_group,0)=1 THEN (COALESCE(gm.is_deleted,0)=0 AND NOT EXISTS(SELECT 1 FROM cache_account ca JOIN participant_departures pd ON pd.chat_jid=c.jid WHERE ca.singleton=1 AND ca.jid<>'' AND (pd.user_jid=ca.jid OR pd.user_jid=(SELECT lid_jid FROM jid_mappings WHERE phone_jid=ca.jid) OR pd.user_jid=(SELECT phone_jid FROM jid_mappings WHERE lid_jid=ca.jid))) AND NOT ((COALESCE(gm.parent_group_jid,'')<>'' OR COALESCE(gm.linked_parent_jid,'')<>'') AND COALESCE(c.last_message_id,'')='' AND NOT EXISTS(SELECT 1 FROM messages msg WHERE msg.chat_jid=c.jid) AND NOT EXISTS(SELECT 1 FROM chat_participants cp WHERE cp.chat_jid=c.jid))) ELSE NULL END,
 		COALESCE(c.is_archived,0), COALESCE(c.is_starred,0), COALESCE(c.is_community,0), c.is_pinned, c.pin_changed_at, COALESCE(c.is_muted,0), c.unread_reminder,
+		EXISTS(SELECT 1 FROM message_pins mp LEFT JOIN messages pm ON pm.chat_jid=mp.chat_jid AND pm.id=mp.message_id WHERE mp.chat_jid=c.jid AND mp.expires>? AND COALESCE(pm.change_kind,'') NOT IN ('delete','revoke')),
 		gm.chat_jid, gm.description, gm.owner_jid, gm.created_at, COALESCE(gm.is_locked,0), COALESCE(gm.is_announce,0), COALESCE(gm.is_ephemeral,0), gm.disappearing_timer, COALESCE(gm.is_join_approval_required,0), gm.parent_group_jid, gm.linked_parent_jid, COALESCE(gm.is_default_subgroup,0), COALESCE(gm.is_suspended,0), COALESCE(gm.is_deleted,0)
 		FROM chats c LEFT JOIN messages m ON m.id = c.last_message_id AND m.chat_jid = c.jid LEFT JOIN group_metadata gm ON gm.chat_jid = c.jid
 		WHERE c.jid <> ? AND ((c.pin_changed_at = 0 AND c.archive_changed_at = 0) OR c.is_pinned OR c.updated_at IS NOT NULL OR gm.chat_jid IS NOT NULL)`
-	args := []any{types.StatusBroadcastJID.String()}
+	args := []any{nowMS, types.StatusBroadcastJID.String()}
 	if len(ids) > 0 {
 		q, args = q+" AND c.jid IN ("+inPlaceholders(len(ids))+")", appendStrings(args, ids)
 	}
 	chats, err := queryRows(ctx, tx, q+" ORDER BY c.is_pinned DESC, CASE WHEN c.is_pinned THEN c.pin_changed_at END DESC, CASE WHEN c.is_pinned THEN c.jid END, c.last_message_timestamp_epoch DESC", func(r *sql.Rows) (Chat, error) {
-		c := Chat{Participants: []User{}, CanSend: true}
+		c := Chat{CanSend: true}
+		if participants {
+			c.Participants = []User{}
+		}
 		var (
 			lastID, gmID      *string
 			lastMsg           Message
@@ -765,15 +816,25 @@ func (s *UserDataStore) queryChats(ctx context.Context, ids []string, participan
 		)
 		err := r.Scan(&c.ID, &c.Name, &c.Avatar,
 			&lastID, &lastMsg.ChatJID, &lastMsg.SenderID, &lastMsg.Text, &lastMsg.Timestamp, &lastMsg.Status, &lastMsg.MediaType, &lastMsg.IsFromMe, &lastMentions, &lastGroupMentions, &lastMsg.MentionsEveryone, &lastMsg.Change, &lastMsg.OwnReaction, (*reactionList)(&lastMsg.Reactions),
-			&c.UnreadCount, &c.IsGroup, &c.IsMember, &c.IsArchived, &c.IsStarred, &c.IsCommunity, &c.IsPinned, &c.PinChangedAt, &c.IsMuted, &c.UnreadReminder,
+			&c.UnreadCount, &c.IsGroup, &c.IsMember, &c.IsArchived, &c.IsStarred, &c.IsCommunity, &c.IsPinned, &c.PinChangedAt, &c.IsMuted, &c.UnreadReminder, &c.HasPins,
 			&gmID, &gm.Description, &gm.OwnerJID, &gm.CreatedAt, &gm.IsLocked, &gm.IsAnnouncement, &gm.IsEphemeral, &gm.DisappearingTimer, &gm.IsJoinApprovalRequired, &gm.ParentGroupJID, &gm.LinkedParentJID, &gm.IsDefaultSubgroup, &gm.IsSuspended, &gm.IsDeleted)
 		if lastID != nil {
 			lastMsg.ID, lastMsg.MentionedJIDs, lastMsg.GroupMentions = *lastID, decodeMentionedJIDs(lastMentions), decodeGroupMentions(lastGroupMentions)
+			if !participants {
+				lastMsg.ChatJID = ""
+				lastMsg.Reactions = nil
+				if len(lastMsg.MentionedJIDs) == 0 && len(lastMsg.GroupMentions) == 0 {
+					lastMsg.Text = truncatePreview(lastMsg.Text, 200)
+				}
+			}
 			c.LastMessage = &lastMsg
 		}
 		c.IsFavorite = c.IsStarred
 		if gmID != nil {
-			c.GroupMetadata, c.IsAnnouncement, c.IsSuspended = &gm, gm.IsAnnouncement, gm.IsSuspended
+			c.IsAnnouncement, c.IsSuspended = gm.IsAnnouncement, gm.IsSuspended
+			if participants {
+				c.GroupMetadata = &gm
+			}
 		}
 		return c, err
 	}, args...)
@@ -784,6 +845,9 @@ func (s *UserDataStore) queryChats(ctx context.Context, ids []string, participan
 		if !chats[i].IsGroup {
 			if contact, ok, err := resolveChatContact(ctx, tx, chats[i].ID); err == nil && ok {
 				chats[i].Name = new(contactDisplayName(contact, chats[i].ID))
+				if (chats[i].Avatar == nil || *chats[i].Avatar == "") && contact.Avatar != "" {
+					chats[i].Avatar = new(contact.Avatar)
+				}
 			} else if chats[i].Name == nil || *chats[i].Name == "" {
 				chats[i].Name = new(displayNameFromJID(chats[i].ID))
 			}
@@ -794,6 +858,18 @@ func (s *UserDataStore) queryChats(ctx context.Context, ids []string, participan
 		}
 	}
 	return chats, nil
+}
+
+func slimUserAliases(u *User) {
+	if u.PhoneJID == u.ID {
+		u.PhoneJID = ""
+		u.PhoneNumber = ""
+	} else {
+		u.PhoneNumber = phoneNumberFromJID(u.PhoneJID)
+	}
+	if u.LIDJID == u.ID {
+		u.LIDJID = ""
+	}
 }
 
 func queryParticipants(ctx context.Context, db chatReader, chatJID string) ([]User, error) {
@@ -813,32 +889,54 @@ func queryParticipants(ctx context.Context, db chatReader, chatJID string) ([]Us
 			var p User
 			var rank int
 			err := r.Scan(&p.ID, &p.PhoneJID, &p.LIDJID, &p.Name, &p.Avatar, &p.PushName, &p.Status, &p.IsSaved, &rank)
-			p.Rank, p.PhoneNumber = &rank, phoneNumberFromJID(p.PhoneJID)
-			p.Name = cmp.Or(p.Name, p.PushName, p.PhoneNumber, displayNameFromJID(p.ID))
+			p.Rank = &rank
+			phone := phoneNumberFromJID(p.PhoneJID)
+			p.Name = cmp.Or(p.Name, p.PushName, phone, displayNameFromJID(p.ID))
+			slimUserAliases(&p)
 			return p, err
 		}, chatJID)
 }
 
 func (s *UserDataStore) UpsertContact(c User) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	_, err := s.db.Exec(`INSERT INTO contacts (jid, name, push_name, status) VALUES (?, ?, ?, ?) ON CONFLICT(jid) DO UPDATE SET name=COALESCE(NULLIF(EXCLUDED.name, ''), name), push_name=COALESCE(NULLIF(EXCLUDED.push_name, ''), push_name), status=COALESCE(NULLIF(EXCLUDED.status, ''), status) WHERE (EXCLUDED.name <> '' AND name IS NOT EXCLUDED.name) OR (EXCLUDED.push_name <> '' AND push_name IS NOT EXCLUDED.push_name) OR (EXCLUDED.status <> '' AND status IS NOT EXCLUDED.status)`, c.ID, c.Name, c.PushName, c.Status)
+	_, err := s.upsertContactChanged(c)
 	return err
 }
 
+func (s *UserDataStore) upsertContactChanged(c User) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	res, err := s.db.Exec(`INSERT INTO contacts (jid, name, push_name, status) VALUES (?, ?, ?, ?) ON CONFLICT(jid) DO UPDATE SET name=COALESCE(NULLIF(EXCLUDED.name, ''), name), push_name=COALESCE(NULLIF(EXCLUDED.push_name, ''), push_name), status=COALESCE(NULLIF(EXCLUDED.status, ''), status) WHERE (EXCLUDED.name <> '' AND name IS NOT EXCLUDED.name) OR (EXCLUDED.push_name <> '' AND push_name IS NOT EXCLUDED.push_name) OR (EXCLUDED.status <> '' AND status IS NOT EXCLUDED.status)`, c.ID, c.Name, c.PushName, c.Status)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
 func (s *UserDataStore) GetContacts() ([]User, error) {
+	return s.GetContactsByID(nil)
+}
+
+func (s *UserDataStore) GetContactsByID(ids []string) ([]User, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return queryRows(context.Background(), s.db, `SELECT c.jid, COALESCE(c.name,''), COALESCE(c.avatar,''), COALESCE(c.push_name,''), COALESCE(c.status,''),
+	q := `SELECT c.jid, COALESCE(c.name,''), COALESCE(c.avatar,''), COALESCE(c.push_name,''), COALESCE(c.status,''),
 		COALESCE(CASE WHEN c.jid LIKE '%@s.whatsapp.net' THEN c.jid END, lid_map.phone_jid, phone_map.phone_jid, ''),
 		COALESCE(CASE WHEN c.jid LIKE '%@lid' THEN c.jid END, phone_map.lid_jid, '')
-		FROM contacts c LEFT JOIN jid_mappings lid_map ON lid_map.lid_jid = c.jid LEFT JOIN jid_mappings phone_map ON phone_map.phone_jid = c.jid`,
+		FROM contacts c LEFT JOIN jid_mappings lid_map ON lid_map.lid_jid = c.jid LEFT JOIN jid_mappings phone_map ON phone_map.phone_jid = c.jid`
+	var args []any
+	if len(ids) > 0 {
+		ph := inPlaceholders(len(ids))
+		q += ` WHERE c.jid IN (` + ph + `) OR lid_map.phone_jid IN (` + ph + `) OR phone_map.lid_jid IN (` + ph + `)`
+		args = appendStrings(appendStrings(appendStrings(args, ids), ids), ids)
+	}
+	return queryRows(context.Background(), s.db, q,
 		func(r *sql.Rows) (User, error) {
 			var u User
 			err := r.Scan(&u.ID, &u.Name, &u.Avatar, &u.PushName, &u.Status, &u.PhoneJID, &u.LIDJID)
-			u.PhoneNumber = phoneNumberFromJID(u.PhoneJID)
+			slimUserAliases(&u)
 			return u, err
-		})
+		}, args...)
 }
 
 // --- Participants ---
@@ -1295,7 +1393,7 @@ func (s *UserDataStore) MissingAvatarCandidatesPrioritized(limit int) ([]avatarC
 		WITH recent_chats AS (SELECT jid, is_group, ROW_NUMBER() OVER (ORDER BY last_message_timestamp_epoch DESC) AS recent_rank FROM chats WHERE last_message_timestamp_epoch IS NOT NULL ORDER BY last_message_timestamp_epoch DESC LIMIT ?),
 		recent_targets AS (SELECT jid, recent_rank FROM recent_chats UNION ALL SELECT p.user_jid, rc.recent_rank FROM recent_chats rc JOIN chat_participants p ON p.chat_jid = rc.jid WHERE rc.is_group = 1 UNION ALL SELECT ct.jid, rc.recent_rank FROM recent_chats rc JOIN jid_mappings m ON m.lid_jid = rc.jid OR m.phone_jid = rc.jid JOIN contacts ct ON ct.jid = m.lid_jid OR ct.jid = m.phone_jid),
 		prioritized AS (SELECT jid, MIN(recent_rank) AS recent_rank FROM recent_targets GROUP BY jid),
-		candidates AS (SELECT jid FROM contacts WHERE COALESCE(avatar_id, '') = '' AND COALESCE(avatar_status, '') <> 'removed' UNION SELECT jid FROM chats WHERE is_group = 1 AND COALESCE(avatar_id, '') = '' AND COALESCE(avatar_status, '') <> 'removed')
+		candidates AS (SELECT jid FROM contacts WHERE COALESCE(avatar_id, '') = '' AND COALESCE(avatar_status, '') NOT IN ('removed', 'unavailable') UNION SELECT jid FROM chats WHERE is_group = 1 AND COALESCE(avatar_id, '') = '' AND COALESCE(avatar_status, '') NOT IN ('removed', 'unavailable'))
 		SELECT c.jid, p.recent_rank IS NOT NULL AS is_recent FROM candidates c LEFT JOIN prioritized p ON p.jid = c.jid ORDER BY is_recent DESC, p.recent_rank ASC, c.jid ASC`,
 		func(r *sql.Rows) (avatarCandidate, error) { var c avatarCandidate; return c, r.Scan(&c.jid, &c.recent) }, limit)
 }
@@ -1314,6 +1412,9 @@ func (s *UserDataStore) SaveAvatarContext(ctx context.Context, jid, assetID, pic
 	return err
 }
 func (s *UserDataStore) ClearAvatarContext(ctx context.Context, jid string, group bool) (string, error) {
+	return s.setAvatarStatusContext(ctx, jid, group, "removed")
+}
+func (s *UserDataStore) setAvatarStatusContext(ctx context.Context, jid string, group bool, status string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	table := avatarTable(group)
@@ -1321,7 +1422,7 @@ func (s *UserDataStore) ClearAvatarContext(ctx context.Context, jid string, grou
 	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(avatar_id,'') FROM `+table+` WHERE jid = ?`, jid).Scan(&oldID); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return "", err
 	}
-	_, err := s.db.ExecContext(ctx, `UPDATE `+table+` SET avatar=NULL, avatar_id=NULL, avatar_picture_id=NULL, avatar_status='removed', avatar_updated_at=? WHERE jid=?`, time.Now().UTC().Format(time.RFC3339), jid)
+	_, err := s.db.ExecContext(ctx, `UPDATE `+table+` SET avatar=NULL, avatar_id=NULL, avatar_picture_id=NULL, avatar_status=?, avatar_updated_at=? WHERE jid=?`, status, time.Now().UTC().Format(time.RFC3339), jid)
 	return oldID, err
 }
 func (s *UserDataStore) GetMessageNotification(ctx context.Context, chatID, messageID string) (messageNotification, error) {

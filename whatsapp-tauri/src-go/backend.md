@@ -30,17 +30,17 @@ Account-scoped `/api/*` routes require a verified paired session (`401` otherwis
 
 ### `GET /api/chats`
 Returns stored chats (excluding `status@broadcast`), ordered by pins (`pinChangedAt DESC`, `jid ASC`) then latest message timestamp descending.
-- `?summary=1`: omits group rosters; `?id=...` (repeatable up to 200): fetches specific chats.
+- `?summary=1`: omits group rosters, `groupMetadata`, and `lastMessage.reactions`, truncates plain-text `lastMessage.text` previews to 200 runes, resolves direct-chat `avatar`, and reports `hasPins` for active message pins; `?id=...` (repeatable up to 200): fetches specific chats.
 - Direct-chat names resolve in saved-name → usable push-name → phone-number order. Group chats include `groupMetadata`, `isMember` (`false` when deleted, the bound account has a departure record, or a link-only community subgroup stub has no participants or messages yet), and `participants` (with `rank`: `0` member, `1` admin, `2` superadmin, plus phone/LID aliases), and `lastMessage` preserves `mentionedJids`, `groupMentions`, and `mentionsEveryone`.
 - Live leaves record `participant_departures` so stale history/snapshots cannot resurrect departed members; live joins clear departures. Reconnect snapshots commit up to 32 members/tx.
 - Unread counts derive from the forward-only `(last_read_timestamp, last_read_message_id)` boundary over incoming rows; `unreadReminder` is stored independently.
 
 ### `GET /api/contacts` & `GET /api/profile`
-- `GET /api/contacts`: returns known contacts with phone/LID aliases and local `/api/avatars/{id}` paths.
-- `GET /api/profile`: returns `{id, pushName}` for the authenticated user.
+- `GET /api/contacts`: returns known contacts with non-redundant phone/LID aliases and local `/api/avatars/{id}` paths. Pass `?id=...` (repeatable up to 200) to fetch only specific contacts and their mapped aliases.
+- `GET /api/profile`: returns `{id, pushName, readReceiptsEnabled}` for the authenticated user.
 
 ### `GET /api/avatars/{id}`
-Serves locally cached raster avatars by opaque 32-hex asset ID (`X-Content-Type-Options: nosniff`, `ETag`, `Cache-Control: private, max-age=31536000, immutable`, `304 Not Modified` on matching `If-None-Match`). Avatars backfill prioritized by the 50 most recent chats (4 workers) then background (1 worker, 1s delay), and refresh/clear on `*events.Picture`.
+Serves locally cached preview-size raster avatars by opaque 32-hex asset ID (`X-Content-Type-Options: nosniff`, `ETag`, `Cache-Control: private, max-age=31536000, immutable`, `304 Not Modified` on matching `If-None-Match`). Avatars fetch with `Preview: true`, backfill prioritized by the 50 most recent chats (4 workers) then background (1 worker, 1s delay) while skipping `removed`/`unavailable` entries, and refresh/clear on `*events.Picture`.
 
 ## Messages
 

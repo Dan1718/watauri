@@ -1,7 +1,7 @@
 export const API_BASE = "http://localhost:8090";
 
 export type BackendUser = { id: string; name?: string; pushName?: string; avatar?: string; status?: string; phoneNumber?: string; phoneJid?: string; lidJid?: string; isSaved?: boolean; rank?: number };
-export type BackendProfile = { id: string; pushName: string };
+export type BackendProfile = { id: string; pushName: string; readReceiptsEnabled?: boolean };
 export type GroupMention = { groupJid: string; groupSubject?: string };
 export type Quote = { id: string; senderId: string; text: string; mediaType?: string; isFromMe?: boolean };
 export type Pin = Quote & { expires: number; mentionedJids?: string[]; groupMentions?: GroupMention[]; mentionsEveryone?: boolean };
@@ -14,8 +14,8 @@ export type BackendMessage = {
 export type MessagePage = { messages: BackendMessage[]; anchorMessageId?: string; nextCursor: string | null; latestCursor: string | null; newerCursor?: string | null; hasMore: boolean };
 export type MessagePageOptions = { before?: string; after?: string; anchor?: "oldestUnread" | `message:${string}`; limit?: number; signal?: AbortSignal };
 export type BackendChat = {
-  id: string; participants?: BackendUser[] | null; lastMessage?: BackendMessage; unreadCount: number; isGroup: boolean; isMember?: boolean; name?: string;
-  avatar?: string; isArchived: boolean; canSend: boolean; isPinned: boolean; pinChangedAt?: number; isMuted: boolean; unreadReminder?: boolean; isStarred?: boolean;
+  id: string; participants?: BackendUser[] | null; lastMessage?: BackendMessage; unreadCount?: number; isGroup?: boolean; isMember?: boolean; name?: string;
+  avatar?: string; isArchived?: boolean; canSend?: boolean; isPinned?: boolean; hasPins?: boolean; pinChangedAt?: number; isMuted?: boolean; unreadReminder?: boolean; isStarred?: boolean;
   groupMetadata?: { isDeleted?: boolean };
 };
 export type AttachmentMetadata = { size: number; mime: string; thumbnail: string | null };
@@ -77,7 +77,11 @@ export const setBackendChatMuted = (chatId: string, muted: boolean) => request<v
 export const setUnreadReminder = (chatId: string, enabled: boolean) => request<void>(chatUrl(chatId, "/reminder"), jsonInit({ enabled }));
 export const saveReceiptPreference = (enabled: boolean) => request<void>("/api/read-receipts", jsonInit({ enabled }));
 export const getBackendProfile = (signal?: AbortSignal) => request<BackendProfile>("/api/profile", { signal });
-export const listBackendContacts = () => request<BackendUser[]>("/api/contacts");
+export const listBackendContacts = (ids: string[] = []) => {
+  if (!ids.length) return request<BackendUser[]>("/api/contacts");
+  const params = new URLSearchParams(); ids.forEach((id) => params.append("id", id));
+  return request<BackendUser[]>(`/api/contacts?${params}`);
+};
 export const sendBackendMessage = (chatId: string, text: string, clientSendId: string, replyToId?: string, mentionedJids?: string[]) =>
   request<BackendMessage>(`/api/chats/${chatId}/send`, jsonInit({ text, clientSendId, replyToId, mentionedJids }));
 export const markBackendChatRead = (chatId: string, sendReceipt: boolean, messageIds: string[]) =>
@@ -88,9 +92,17 @@ export async function setBackendChatPinned(chatId: string, pinned: boolean) {
   if (res.status === 409) throw new Error("Unpin a chat first. You can pin up to three chats.");
   if (!res.ok) throw new Error("Could not sync chat pin. Check your WhatsApp connection.");
 }
-export function listBackendMessages(chatId: string, { before, after, anchor, limit, signal }: MessagePageOptions = {}) {
+export async function listBackendMessages(chatId: string, { before, after, anchor, limit, signal }: MessagePageOptions = {}): Promise<MessagePage> {
   const q = new URLSearchParams(Object.entries({ before, after, anchor, limit: limit !== undefined ? String(limit) : undefined }).filter((e): e is [string, string] => Boolean(e[1])));
-  return request<MessagePage>(`/api/chats/${chatId}${q.size ? `?${q}` : ""}`, { signal });
+  const page = await request<MessagePage>(`/api/chats/${chatId}${q.size ? `?${q}` : ""}`, { signal });
+  return {
+    ...page,
+    nextCursor: page.nextCursor ?? null,
+    latestCursor: page.latestCursor ?? null,
+    newerCursor: page.newerCursor ?? null,
+    hasMore: Boolean(page.hasMore),
+    messages: page.messages.map((m) => (m.chatJid ? m : { ...m, chatJid: chatId })),
+  };
 }
 export async function sendBackendAttachment(chatId: string, file: File, caption: string, replyToId?: string, mentionedJids?: string[]) {
   const body = new FormData(); body.set("file", file);

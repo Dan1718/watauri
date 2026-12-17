@@ -104,12 +104,18 @@ func newAPIMux() *http.ServeMux {
 		"/api/events":          requirePaired(func(w http.ResponseWriter, r *http.Request) { handleEventsWithHub(w, r, realtimeHub) }),
 		"/api/profile": requirePaired(func(w http.ResponseWriter, r *http.Request) {
 			serveAPI(w, r, http.MethodGet, func() (any, error) {
+				p := Profile{}
+				if store != nil {
+					if enabled, err := store.getReceiptSettings(); err == nil {
+						p.ReadReceiptsEnabled = &enabled
+					}
+				}
 				wa.mu.RLock()
 				defer wa.mu.RUnlock()
 				if wa.client == nil || wa.client.Store == nil {
-					return Profile{}, nil
+					return p, nil
 				}
-				p := Profile{PushName: wa.client.Store.PushName}
+				p.PushName = wa.client.Store.PushName
 				if wa.client.Store.ID != nil {
 					p.ID = wa.client.Store.ID.String()
 				}
@@ -119,7 +125,11 @@ func newAPIMux() *http.ServeMux {
 		"/api/read-receipts": requirePaired(handleReceiptSettings),
 		"/api/contacts": requirePaired(func(w http.ResponseWriter, r *http.Request) {
 			serveAPI(w, r, "", func() (any, error) {
-				c, err := store.GetContacts()
+				ids := r.URL.Query()["id"]
+				if len(ids) > 200 {
+					return nil, apiError{http.StatusBadRequest, "too many contact IDs"}
+				}
+				c, err := store.GetContactsByID(ids)
 				return c, apiErr(err, 500, "failed to fetch contacts")
 			})
 		}),
@@ -136,11 +146,11 @@ func newAPIMux() *http.ServeMux {
 
 type User struct {
 	ID          string `json:"id"`
-	Name        string `json:"name"`
+	Name        string `json:"name,omitempty"`
 	PushName    string `json:"pushName,omitempty"`
-	Avatar      string `json:"avatar"`
-	Status      string `json:"status"`
-	PhoneNumber string `json:"phoneNumber"`
+	Avatar      string `json:"avatar,omitempty"`
+	Status      string `json:"status,omitempty"`
+	PhoneNumber string `json:"phoneNumber,omitempty"`
 	PhoneJID    string `json:"phoneJid,omitempty"`
 	LIDJID      string `json:"lidJid,omitempty"`
 	IsSaved     bool   `json:"isSaved,omitempty"`
@@ -160,13 +170,13 @@ type GroupMention struct {
 
 type Message struct {
 	Change           string         `json:"change,omitempty"`
-	Reactions        []Reaction     `json:"reactions"`
+	Reactions        []Reaction     `json:"reactions,omitempty"`
 	OwnReaction      string         `json:"ownReaction,omitempty"`
 	Quote            *Quote         `json:"quote,omitempty"`
 	Unread           bool           `json:"unread"`
 	ID               string         `json:"id"`
 	ClientSendID     string         `json:"clientSendId,omitempty"`
-	ChatJID          string         `json:"chatJid"`
+	ChatJID          string         `json:"chatJid,omitempty"`
 	SenderID         string         `json:"senderId"`
 	Text             string         `json:"text"`
 	Timestamp        string         `json:"timestamp"`
@@ -174,28 +184,40 @@ type Message struct {
 	MediaType        string         `json:"mediaType,omitempty"`
 	AttachmentName   string         `json:"attachmentName,omitempty"`
 	MediaPayload     []byte         `json:"-"`
-	IsFromMe         bool           `json:"isFromMe"`
+	IsFromMe         bool           `json:"isFromMe,omitempty"`
 	MentionedJIDs    []string       `json:"mentionedJids"`
 	GroupMentions    []GroupMention `json:"groupMentions,omitempty"`
 	MentionsEveryone bool           `json:"mentionsEveryone,omitempty"`
 	Revision         int64          `json:"-"`
 }
 
+type SearchHit struct {
+	ID             string `json:"id"`
+	ChatJID        string `json:"chatJid"`
+	SenderID       string `json:"senderId"`
+	Text           string `json:"text"`
+	Timestamp      string `json:"timestamp"`
+	MediaType      string `json:"mediaType,omitempty"`
+	AttachmentName string `json:"attachmentName,omitempty"`
+	IsFromMe       bool   `json:"isFromMe,omitempty"`
+}
+
 type Profile struct {
-	ID       string `json:"id"`
-	PushName string `json:"pushName"`
+	ID                  string `json:"id"`
+	PushName            string `json:"pushName"`
+	ReadReceiptsEnabled *bool  `json:"readReceiptsEnabled,omitempty"`
 }
 
 type MessagePage struct {
 	Messages        []Message `json:"messages"`
 	AnchorMessageID string    `json:"anchorMessageId,omitempty"`
-	NextCursor      *string   `json:"nextCursor"`
-	LatestCursor    *string   `json:"latestCursor"`
-	HasMore         bool      `json:"hasMore"`
-	OlderCursor     *string   `json:"olderCursor"`
-	NewerCursor     *string   `json:"newerCursor"`
-	HasOlder        bool      `json:"hasOlder"`
-	HasNewer        bool      `json:"hasNewer"`
+	NextCursor      *string   `json:"nextCursor,omitempty"`
+	LatestCursor    *string   `json:"latestCursor,omitempty"`
+	HasMore         bool      `json:"hasMore,omitempty"`
+	OlderCursor     *string   `json:"olderCursor,omitempty"`
+	NewerCursor     *string   `json:"newerCursor,omitempty"`
+	HasOlder        bool      `json:"hasOlder,omitempty"`
+	HasNewer        bool      `json:"hasNewer,omitempty"`
 }
 
 type GroupMetadata struct {
@@ -223,27 +245,28 @@ type GroupMetadataPatch struct {
 
 type Chat struct {
 	ID                                                                      string         `json:"id"`
-	Participants                                                            []User         `json:"participants"`
+	Participants                                                            []User         `json:"participants,omitempty"`
 	LastMessage                                                             *Message       `json:"lastMessage,omitempty"`
-	UnreadCount                                                             int            `json:"unreadCount"`
+	UnreadCount                                                             int            `json:"unreadCount,omitempty"`
 	UnreadCountSet, IsArchivedSet, IsStarredSet, IsCommunitySet             bool           `json:"-"`
-	IsGroup                                                                 bool           `json:"isGroup"`
+	IsGroup                                                                 bool           `json:"isGroup,omitempty"`
 	Name                                                                    *string        `json:"name,omitempty"`
 	Avatar                                                                  *string        `json:"avatar,omitempty"`
-	IsArchived                                                              bool           `json:"isArchived"`
+	IsArchived                                                              bool           `json:"isArchived,omitempty"`
 	IsStarred                                                               bool           `json:"isStarred,omitempty"`
 	IsCommunity                                                             bool           `json:"isCommunity,omitempty"`
 	GroupMetadata                                                           *GroupMetadata `json:"groupMetadata,omitempty"`
 	LastMessageID, LastMessageText, LastMessageTimestamp, LastMessageSender string         `json:"-"`
 	CanSend                                                                 bool           `json:"canSend"`
 	IsMember                                                                *bool          `json:"isMember,omitempty"`
-	PinChangedAt                                                            int64          `json:"pinChangedAt"`
-	IsPinned                                                                bool           `json:"isPinned"`
-	UnreadReminder                                                          bool           `json:"unreadReminder"`
-	IsMuted                                                                 bool           `json:"isMuted"`
-	IsFavorite                                                              bool           `json:"isFavorite"`
-	IsAnnouncement                                                          bool           `json:"isAnnouncement"`
-	IsSuspended                                                             bool           `json:"isSuspended"`
+	PinChangedAt                                                            int64          `json:"pinChangedAt,omitempty"`
+	IsPinned                                                                bool           `json:"isPinned,omitempty"`
+	HasPins                                                                 bool           `json:"hasPins,omitempty"`
+	UnreadReminder                                                          bool           `json:"unreadReminder,omitempty"`
+	IsMuted                                                                 bool           `json:"isMuted,omitempty"`
+	IsFavorite                                                              bool           `json:"isFavorite,omitempty"`
+	IsAnnouncement                                                          bool           `json:"isAnnouncement,omitempty"`
+	IsSuspended                                                             bool           `json:"isSuspended,omitempty"`
 }
 
 // --- Realtime SSE Event Hub ---
@@ -856,6 +879,9 @@ func handleMessages(w http.ResponseWriter, r *http.Request) {
 			if len(msgs) > 0 && hasNewer {
 				newer = timeCur("afterTime", msgs[len(msgs)-1])
 			}
+			for i := range msgs {
+				msgs[i].ChatJID = ""
+			}
 			return MessagePage{Messages: msgs, AnchorMessageID: anchorID, NextCursor: older, LatestCursor: revCursor(latestRev), HasMore: hasOlder, OlderCursor: older, NewerCursor: newer, HasOlder: hasOlder, HasNewer: hasNewer}, nil
 		}
 		msgs, hasMore, rev, err := store.GetMessagesContext(r.Context(), chatID, limit, before, after)
@@ -880,6 +906,9 @@ func handleMessages(w http.ResponseWriter, r *http.Request) {
 				page.NextCursor = timeCur("before", msgs[0])
 				page.OlderCursor, page.HasOlder = page.NextCursor, true
 			}
+		}
+		for i := range page.Messages {
+			page.Messages[i].ChatJID = ""
 		}
 		return page, nil
 	})
@@ -1045,10 +1074,17 @@ func handleMessageSearch(w http.ResponseWriter, r *http.Request) {
 		}
 		f.expression = searchExpression(q.Get("q"))
 		if f.expression == "" && (strings.TrimSpace(q.Get("q")) != "" || (len(f.senders) == 0 && f.media == "" && f.after == nil && f.before == nil)) {
-			return []Message{}, nil
+			return []SearchHit{}, nil
 		}
 		msgs, err := store.SearchMessages(r.Context(), f)
-		return msgs, apiErr(err, http.StatusInternalServerError, "Message search failed")
+		if err != nil {
+			return nil, apiErr(err, http.StatusInternalServerError, "Message search failed")
+		}
+		hits := make([]SearchHit, len(msgs))
+		for i, m := range msgs {
+			hits[i] = SearchHit{ID: m.ID, ChatJID: m.ChatJID, SenderID: m.SenderID, Text: m.Text, Timestamp: m.Timestamp, MediaType: m.MediaType, AttachmentName: m.AttachmentName, IsFromMe: m.IsFromMe}
+		}
+		return hits, nil
 	})
 }
 

@@ -621,3 +621,47 @@ func TestSSEIncomingFilterAndCompactFrame(t *testing.T) {
 	dataLine := scanner.Text()
 	failf(t, evLine != "event: message" || !strings.Contains(dataLine, `"chatId":"incoming-chat"`) || strings.Contains(dataLine, `"type":`), "lines=%q / %q", evLine, dataLine)
 }
+
+func TestSlimSummaryChatsScopedContactsAndVersionCache(t *testing.T) {
+	newTestStore(t)
+	must(t, store.UpsertContact(User{ID: "15551111111@s.whatsapp.net", Name: "Alice"}))
+	must(t, store.SaveAvatarContext(t.Context(), "15551111111@s.whatsapp.net", "0123456789abcdef0123456789abcdef", "pic1", false))
+	must(t, store.UpsertContact(User{ID: "15552222222@s.whatsapp.net", Name: "Bob"}))
+	must(t, store.UpsertJIDMapping("999@lid", "15551111111@s.whatsapp.net"))
+	insertMsg(t, Message{ID: "dm1", ChatJID: "15551111111@s.whatsapp.net", SenderID: "15551111111@s.whatsapp.net", Text: strings.Repeat("a", 300), Timestamp: "2026-01-01T00:00:00Z"}, true)
+	must(t, store.UpsertChat(Chat{ID: "grp@g.us", IsGroup: true, Name: new("Team")}))
+	must(t, store.UpsertGroupMetadata("grp@g.us", GroupMetadataPatch{Description: new("long description")}))
+	insertMsg(t, Message{ID: "g1", ChatJID: "grp@g.us", SenderID: "15551111111@s.whatsapp.net", Text: "pinned", Timestamp: "2026-01-01T00:00:01Z"}, true)
+	must(t, store.recordPin("grp@g.us", "g1", time.Now().UnixMilli(), waE2E.PinInChatMessage_PIN_FOR_ALL, 86400))
+
+	rec := doReq(handleChats, http.MethodGet, "/api/chats?summary=1", "")
+	var chats []Chat
+	must(t, json.Unmarshal(rec.Body.Bytes(), &chats))
+	byID := map[string]Chat{}
+	for _, c := range chats {
+		byID[c.ID] = c
+	}
+	dm, grp := byID["15551111111@s.whatsapp.net"], byID["grp@g.us"]
+	failf(t, dm.Avatar == nil || *dm.Avatar != "/api/avatars/0123456789abcdef0123456789abcdef" || dm.HasPins || dm.LastMessage == nil || len(dm.LastMessage.Text) != 200 || dm.LastMessage.ChatJID != "", "dm summary=%+v", dm)
+	failf(t, grp.GroupMetadata != nil || !grp.HasPins, "grp summary=%+v", grp)
+
+	// Scoped contacts query returns target + mapped alias without redundant self phoneJid/phoneNumber
+	scoped := mustVal(store.GetContactsByID([]string{"999@lid"}))(t)
+	failf(t, len(scoped) != 1 || scoped[0].ID != "15551111111@s.whatsapp.net" || scoped[0].PhoneJID != "" || scoped[0].PhoneNumber != "" || scoped[0].LIDJID != "999@lid", "scoped=%+v", scoped)
+
+	// Unavailable avatar status excludes contact from missing candidates
+	_, err := store.setAvatarStatusContext(t.Context(), "15552222222@s.whatsapp.net", false, "unavailable")
+	must(t, err)
+	cands := mustVal(store.MissingAvatarCandidatesPrioritized(10))(t)
+	for _, c := range cands {
+		failIf(t, c.jid == "15552222222@s.whatsapp.net", "unavailable avatar still queued")
+	}
+
+	// WA version cache round-trip and invalidation
+	store.saveWAVersion([3]uint32{2, 3000, 123})
+	v, ok := store.cachedWAVersion(time.Hour)
+	failf(t, !ok || v != [3]uint32{2, 3000, 123}, "cached version=%v ok=%v", v, ok)
+	store.clearWAVersion()
+	_, ok = store.cachedWAVersion(time.Hour)
+	failIf(t, ok, "cleared version still cached")
+}

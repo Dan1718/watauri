@@ -1270,9 +1270,18 @@ func (wa *WAManager) refreshAvatarAttempt(ctx context.Context, jid types.JID, on
 	if oldAssetID == "" {
 		prevPicID = ""
 	}
-	info, err := wa.client.GetProfilePictureInfo(ctx, jid, &whatsmeow.GetProfilePictureParams{ExistingID: prevPicID})
+	info, err := wa.client.GetProfilePictureInfo(ctx, jid, &whatsmeow.GetProfilePictureParams{Preview: true, ExistingID: prevPicID})
 	if errors.Is(err, whatsmeow.ErrProfilePictureNotSet) {
 		wa.removeAvatarLocked(ctx, jid, group)
+		return nil
+	}
+	if errors.Is(err, whatsmeow.ErrProfilePictureUnauthorized) {
+		if oldID, clearErr := wa.store.setAvatarStatusContext(ctx, jid.String(), group, "unavailable"); clearErr == nil && oldID != "" {
+			if p, err := wa.store.avatarPath(oldID); err == nil {
+				_ = os.Remove(p)
+			}
+			publishAvatarEvent(jid, group)
+		}
 		return nil
 	}
 	if err != nil || info == nil {

@@ -140,7 +140,7 @@ export type Message = {
 };
 export type Chat = {
   id: string; contactId: string | string[]; groupName?: string; groupAvatar?: string; participants?: BackendUser[]; unreadCount: number; read: boolean;
-  group: boolean; isMember?: boolean; favorite: boolean; archived: boolean; pinned: boolean; pinChangedAt?: number; muted: boolean; unreadReminder?: boolean; canSend: boolean; messages: Message[];
+  group: boolean; isMember?: boolean; favorite: boolean; archived: boolean; pinned: boolean; hasPins?: boolean; pinChangedAt?: number; muted: boolean; unreadReminder?: boolean; canSend: boolean; messages: Message[];
 };
 export type Chats = { complete: Chat[]; filtered: Chat[]; isLoading: boolean; error: string | null };
 export const ChatsContext = createContext<undefined | {
@@ -189,15 +189,16 @@ export function mergeChatUpdates(previous: Chat[], updates: Chat[], ids: string[
 }
 
 function toChat(chat: BackendChat): Chat {
+  const isGroup = Boolean(chat.isGroup), unreadCount = chat.unreadCount ?? 0;
   const directId = chat.participants?.find((p) => p.id !== "me")?.id ?? chat.id, participants = chat.participants ?? [];
   return {
-    id: chat.id, contactId: chat.isGroup ? participants.map((p) => p.id) : directId,
-    groupName: chat.name || (chat.isGroup ? getDisplayNameFromJid(chat.id) : undefined), groupAvatar: chat.avatar,
-    participants, unreadCount: chat.unreadCount, read: chat.unreadCount === 0, group: chat.isGroup,
-    isMember: chat.isGroup ? (chat.isMember ?? !chat.groupMetadata?.isDeleted) : undefined,
-    favorite: Boolean(chat.isStarred), archived: chat.isArchived, pinned: chat.isPinned, pinChangedAt: chat.pinChangedAt,
-    muted: chat.isMuted, unreadReminder: chat.unreadReminder, canSend: chat.canSend,
-    messages: chat.lastMessage ? [toMessage(chat.lastMessage, chat.isGroup ? "me" : directId)] : [],
+    id: chat.id, contactId: isGroup ? participants.map((p) => p.id) : directId,
+    groupName: chat.name || (isGroup ? getDisplayNameFromJid(chat.id) : undefined), groupAvatar: chat.avatar,
+    participants, unreadCount, read: unreadCount === 0, group: isGroup,
+    isMember: isGroup ? (chat.isMember ?? !chat.groupMetadata?.isDeleted) : undefined,
+    favorite: Boolean(chat.isStarred), archived: Boolean(chat.isArchived), pinned: Boolean(chat.isPinned), hasPins: Boolean(chat.hasPins), pinChangedAt: chat.pinChangedAt,
+    muted: Boolean(chat.isMuted), unreadReminder: chat.unreadReminder, canSend: chat.canSend ?? true,
+    messages: chat.lastMessage ? [toMessage(chat.lastMessage, isGroup ? "me" : directId)] : [],
   };
 }
 

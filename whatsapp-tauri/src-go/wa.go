@@ -143,6 +143,9 @@ func newWAManager(store *UserDataStore) (*WAManager, error) {
 			wa.qrCode = ""
 			wa.mu.Unlock()
 		case *events.ClientOutdated:
+			if wa.store != nil {
+				wa.store.clearWAVersion()
+			}
 			wa.mu.Lock()
 			wa.status, wa.authError, wa.qrCode = "client_outdated", clientOutdatedError, ""
 			wa.mu.Unlock()
@@ -200,9 +203,11 @@ func newWAManager(store *UserDataStore) (*WAManager, error) {
 					history.enqueue(v.Data)
 				}
 			case *events.PushName:
-				if wa.store.UpsertContact(User{ID: v.JID.String(), PushName: v.NewPushName}) == nil {
+				if changed, err := wa.store.upsertContactChanged(User{ID: v.JID.String(), PushName: v.NewPushName}); err == nil {
 					go wa.fetchMissingAvatar(ctx, v.JID)
-					realtimeHub.Publish(RealtimeEvent{Type: "chat"})
+					if changed {
+						realtimeHub.Publish(RealtimeEvent{Type: "contact", ChatID: v.JID.String()})
+					}
 				}
 			}
 		}
@@ -975,10 +980,19 @@ func (wa *WAManager) bindCache(account string, legacySession bool) {
 
 func (wa *WAManager) connect() error {
 	fetchWAVersion.Do(func() {
+		if wa.store != nil {
+			if cached, ok := wa.store.cachedWAVersion(24 * time.Hour); ok {
+				wastore.SetWAVersion(wastore.WAVersionContainer(cached))
+				return
+			}
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), latestWAVersionTimeout)
 		defer cancel()
 		if v, err := whatsmeow.GetLatestVersion(ctx, nil); err == nil {
 			wastore.SetWAVersion(*v)
+			if wa.store != nil {
+				wa.store.saveWAVersion([3]uint32(*v))
+			}
 		}
 	})
 	if status := wa.GetStatus(); status != "reconnecting" && status != "connecting" {
@@ -1007,14 +1021,14 @@ func (wa *WAManager) SyncContacts(ctx context.Context) {
 	if err != nil {
 		return
 	}
-	stored := 0
+	changed := 0
 	for jid, info := range contacts {
-		if s.UpsertContact(User{ID: jid.String(), Name: cmp.Or(info.FullName, info.FirstName, info.BusinessName), PushName: info.PushName}) == nil {
-			stored++
+		if updated, err := s.upsertContactChanged(User{ID: jid.String(), Name: cmp.Or(info.FullName, info.FirstName, info.BusinessName), PushName: info.PushName}); err == nil && updated {
+			changed++
 		}
 	}
 	wa.backfillMissingAvatars(ctx)
-	if stored > 0 {
+	if changed > 0 {
 		realtimeHub.Publish(RealtimeEvent{Type: "chat"})
 	}
 }

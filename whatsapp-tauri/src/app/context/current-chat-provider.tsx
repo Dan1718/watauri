@@ -131,7 +131,7 @@ export type CurrentChat = CurrentChatData & {
 export const CurrentChatContext = createContext<undefined | CurrentChat>(undefined);
 export const useCurrentChat = () => useRequiredContext(CurrentChatContext, "useCurrentChat");
 
-type CachedMessages = { messages: Message[]; nextCursor: string | null; latestCursor: string | null; newerCursor: string | null; hasMore: boolean; initialized: boolean; unreadAnchorMessageId: string | null };
+type CachedMessages = { messages: Message[]; nextCursor: string | null; latestCursor: string | null; newerCursor: string | null; hasMore: boolean; initialized: boolean; dirty?: boolean; unreadAnchorMessageId: string | null };
 const compareMessages = (a: Message, b: Message) => toMs(a.timestamp) - toMs(b.timestamp) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 
 export function mergeMessages(previous: Message[], incoming: Message[], prepend = false) {
@@ -154,6 +154,8 @@ export default function CurrentChatProvider({ children, canUseWhatsApp = true }:
 
   const activeChatIdRef = useRef<string | null>(null), selectionVersionRef = useRef(0), mountedRef = useRef(true);
   const readSettingsRef = useRef({ pollingActive, readReceiptsEnabled }); readSettingsRef.current = { pollingActive, readReceiptsEnabled };
+  const connectedRef = useRef(connected); connectedRef.current = connected;
+  const ackedSendsRef = useRef(new Set<string>());
   const cacheRef = useRef(new Map<string, CachedMessages>()), requestRef = useRef<{ chatId: string; controller: AbortController; done: Promise<void> } | null>(null);
   const olderRequestRef = useRef<{ chatId: string; promise: Promise<void> } | null>(null);
   const chatsRef = useRef(complete), currentChatRef = useRef(currentChat), lastSearch = useRef<CurrentChatData["searchTarget"]>(undefined);
@@ -193,9 +195,9 @@ export default function CurrentChatProvider({ children, canUseWhatsApp = true }:
       const lastTimeline = current?.newerCursor ? current.messages.filter((m) => !m.pending).at(-1) : undefined;
       const visiblePage = direction === "newer" && lastTimeline ? incoming.filter((m) => compareMessages(m, lastTimeline) <= 0) : incoming;
       const candidate: CachedMessages = replaceWindow || !current
-        ? { messages: mergeMessages(current?.messages.filter((m) => m.pending) ?? [], incoming), nextCursor: page.nextCursor, latestCursor: page.latestCursor, newerCursor: page.newerCursor ?? null, hasMore: page.hasMore, initialized: true, unreadAnchorMessageId: target ? null : page.anchorMessageId ?? null }
+        ? { messages: mergeMessages(current?.messages.filter((m) => m.pending) ?? [], incoming), nextCursor: page.nextCursor, latestCursor: page.latestCursor, newerCursor: page.newerCursor ?? null, hasMore: page.hasMore, initialized: true, dirty: false, unreadAnchorMessageId: target ? null : page.anchorMessageId ?? null }
         : direction === "older" ? { ...current, messages: mergeMessages(current.messages, incoming, true), nextCursor: page.nextCursor, hasMore: page.hasMore }
-        : { ...current, messages: mergeMessages(current.messages, visiblePage), latestCursor: direction === "newer" ? page.latestCursor ?? current.latestCursor : current.latestCursor, newerCursor: direction === "forward" ? page.newerCursor ?? null : current.newerCursor };
+        : { ...current, messages: mergeMessages(current.messages, visiblePage), dirty: direction === "newer" ? false : current.dirty, latestCursor: direction === "newer" ? page.latestCursor ?? current.latestCursor : current.latestCursor, newerCursor: direction === "forward" ? page.newerCursor ?? null : current.newerCursor };
       const next = current && deepEqual(current, candidate) ? current : candidate;
       cacheRef.current.set(chatId, next);
       setCurrentChat((prev) => {
@@ -209,9 +211,12 @@ export default function CurrentChatProvider({ children, canUseWhatsApp = true }:
     } finally { if (requestRef.current?.controller === controller) requestRef.current = null; finishRequest(); }
   }, [readBatches]);
 
-  const refreshCurrentChat = useCallback(async (chatId: string, reopen = false) => {
+  const refreshCurrentChat = useCallback(async (chatId: string, reopen = false, force = false) => {
     if (requestRef.current) await requestRef.current.done;
-    if (currentChatRef.current.chatId === chatId) await requestPage(chatId, cacheRef.current.get(chatId)?.initialized && !reopen && !currentChatRef.current.isLoading ? "newer" : "initial");
+    if (currentChatRef.current.chatId !== chatId) return;
+    const cached = cacheRef.current.get(chatId);
+    if (!force && !reopen && connectedRef.current && cached?.initialized && !cached.dirty && !currentChatRef.current.isLoading) return;
+    await requestPage(chatId, cached?.initialized && !reopen && !currentChatRef.current.isLoading ? "newer" : "initial");
   }, [requestPage]);
 
   const { chatId: activeChatId, searchTarget } = currentChat;
@@ -230,11 +235,19 @@ export default function CurrentChatProvider({ children, canUseWhatsApp = true }:
   }, [activeChatId, pollingActive, connected, requestPage]);
 
   useEffect(() => subscribe((e) => {
+    if (e.type === "connected" || e.type === "resync") {
+      cacheRef.current.forEach((entry, id) => { cacheRef.current.set(id, { ...entry, dirty: true }); });
+    } else if ((e.type === "message" || (e.type === "receipt" && e.scope !== "local_read")) && e.chatId) {
+      if (e.type === "message" && e.clientSendId && ackedSendsRef.current.delete(e.clientSendId)) return;
+      const entry = cacheRef.current.get(e.chatId);
+      if (entry) cacheRef.current.set(e.chatId, { ...entry, dirty: true });
+    }
     const chatId = currentChatRef.current.chatId; if (!chatId) return;
     if (e.type === "message" && e.chatId === chatId && e.clientSendId && e.messageIds?.[0]) {
       patchChat(chatId, (msgs) => { const opt = msgs.find((m) => m.clientSendId === e.clientSendId); return opt ? mergeMessages(msgs.filter((m) => m.clientSendId !== e.clientSendId && m.id !== e.messageIds![0]), [{ ...opt, id: e.messageIds![0] }]) : msgs; });
     }
-    if (e.type === "connected" || e.type === "resync" || ((e.type === "message" || e.type === "receipt") && e.chatId === chatId)) void refreshCurrentChat(chatId, e.type === "resync");
+    if (e.type === "receipt" && e.scope === "local_read") return;
+    if (e.type === "connected" || e.type === "resync" || ((e.type === "message" || e.type === "receipt") && e.chatId === chatId)) void refreshCurrentChat(chatId, e.type === "resync", true);
   }), [patchChat, refreshCurrentChat, subscribe]);
 
   useEffect(() => {
@@ -287,6 +300,7 @@ export default function CurrentChatProvider({ children, canUseWhatsApp = true }:
     const clientSendId = crypto.randomUUID(), optimisticId = `pending-${clientSendId}`;
     patchChat(chatId, (msgs) => mergeMessages(msgs, [{ id: optimisticId, quote, mentionedJids, clientSendId, contactId: fallbackContactId, message: trimmed, timestamp: new Date().toISOString(), isSentFromUser: true, sent: false, delivered: false, read: false, pending: true }]), { error: null }, true);
     void sendBackendMessage(chatId, trimmed, clientSendId, quote?.id, mentionedJids).then((sent) => {
+      ackedSendsRef.current.add(clientSendId);
       const m = toMessage(sent, fallbackContactId);
       patchChat(chatId, (msgs) => mergeMessages(msgs.filter((x) => x.id !== optimisticId && x.clientSendId !== clientSendId && x.id !== m.id), [m]), { error: null });
     }).catch((err) => {

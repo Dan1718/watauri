@@ -142,6 +142,7 @@ func newWAManager(store *UserDataStore) (*WAManager, error) {
 			}
 			wa.qrCode = ""
 			wa.mu.Unlock()
+			wa.publishAuth()
 		case *events.ClientOutdated:
 			if wa.store != nil {
 				wa.store.clearWAVersion()
@@ -149,6 +150,7 @@ func newWAManager(store *UserDataStore) (*WAManager, error) {
 			wa.mu.Lock()
 			wa.status, wa.authError, wa.qrCode = "client_outdated", clientOutdatedError, ""
 			wa.mu.Unlock()
+			wa.publishAuth()
 		case *events.OfflineSyncPreview:
 			offline.begin(fmt.Sprintf("offline expected_messages=%d expected_receipts=%d", v.Messages, v.Receipts), nil, 0)
 		case *events.OfflineSyncCompleted:
@@ -220,6 +222,7 @@ func newWAManager(store *UserDataStore) (*WAManager, error) {
 					wa.status = "offline"
 				}
 				wa.mu.Unlock()
+				wa.publishAuth()
 				log.Printf("[wa] Auto-connect error: %v", err)
 			}
 		}()
@@ -643,7 +646,7 @@ func (wa *WAManager) applySpecialEvent(ctx context.Context, chat string, evt *ev
 			err = wa.store.applyPin(c, evt.Message, evt.Info.Timestamp)
 		}
 		if err == nil && publishPin {
-			realtimeHub.Publish(RealtimeEvent{Type: "chat", ChatID: c})
+			realtimeHub.Publish(RealtimeEvent{Type: "chat", Scope: "pins", ChatID: c})
 		}
 		return true, err
 	}
@@ -673,7 +676,7 @@ func (wa *WAManager) handleReceipt(ctx context.Context, v *events.Receipt) {
 	if err == nil {
 		realtimeHub.Publish(RealtimeEvent{Type: "receipt", ChatID: chatJID, MessageIDs: ids})
 		if v.Type == "read-self" {
-			realtimeHub.Publish(RealtimeEvent{Type: "chat", ChatID: chatJID})
+			realtimeHub.Publish(RealtimeEvent{Type: "chat", Scope: "unread", ChatID: chatJID})
 		}
 	}
 }
@@ -950,6 +953,7 @@ func (wa *WAManager) onConnected(ctx context.Context) {
 	}
 	wa.status, wa.authError, wa.qrCode = "connected", "", ""
 	wa.mu.Unlock()
+	wa.publishAuth()
 	realtimeHub.Publish(RealtimeEvent{Type: "resync"})
 	go func() {
 		wa.SyncGroups(ctx)
@@ -1001,11 +1005,16 @@ func (wa *WAManager) connect() error {
 	return wa.client.Connect()
 }
 
+func (wa *WAManager) publishAuth() {
+	snap := wa.authSnapshot()
+	realtimeHub.Publish(RealtimeEvent{Type: "auth", Auth: &snap})
+}
 func (wa *WAManager) GetStatus() string { wa.mu.RLock(); defer wa.mu.RUnlock(); return wa.status }
 func (wa *WAManager) endSession() {
 	wa.mu.Lock()
-	defer wa.mu.Unlock()
 	wa.paired, wa.authError, wa.status, wa.qrCode, wa.pairingAttempt = false, relinkError, "session_ended", "", wa.pairingAttempt+1
+	wa.mu.Unlock()
+	wa.publishAuth()
 }
 
 // --- Contacts, Groups, Rosters & Background Sync ---
@@ -1093,7 +1102,7 @@ func (wa *WAManager) persistGroupSnapshot(group types.GroupInfo, rev *int64, sta
 	if err != nil {
 		return 0, err
 	}
-	defer realtimeHub.Publish(RealtimeEvent{Type: "chat", ChatID: chatJID})
+	defer realtimeHub.Publish(RealtimeEvent{Type: "chat", Scope: "roster", ChatID: chatJID})
 	if rev == nil {
 		go wa.fetchMissingAvatar(context.Background(), group.JID.ToNonAD())
 	}
@@ -1229,7 +1238,7 @@ func (wa *WAManager) handleGroupInfoEvent(evt *events.GroupInfo) {
 			_ = wa.store.writeParticipant(evt.JID.String(), jid.String(), c.rank, participantWrite{source: c.source, remove: c.remove})
 		}
 	}
-	realtimeHub.Publish(RealtimeEvent{Type: "chat", ChatID: chatJID})
+	realtimeHub.Publish(RealtimeEvent{Type: "chat", Scope: "roster", ChatID: chatJID})
 	updateSub := func(link *types.GroupLinkChange, parent string, create bool) {
 		if link == nil || link.Type != types.GroupLinkChangeTypeSub || link.Group.JID.User == "" {
 			return
@@ -1239,7 +1248,7 @@ func (wa *WAManager) handleGroupInfoEvent(evt *events.GroupInfo) {
 			return
 		}
 		if wa.store.UpsertGroupMetadata(childJID, GroupMetadataPatch{ParentGroupJID: &parent, LinkedParentJID: &parent}) == nil {
-			realtimeHub.Publish(RealtimeEvent{Type: "chat", ChatID: childJID})
+			realtimeHub.Publish(RealtimeEvent{Type: "chat", Scope: "meta", ChatID: childJID})
 		}
 	}
 	updateSub(evt.Link, chatJID, true)
@@ -1450,7 +1459,7 @@ func (wa *WAManager) MarkRead(ctx context.Context, chatID string, sendReceipt bo
 	if err != nil {
 		return 0, fmt.Errorf("%w: %v", errPersistMessage, err)
 	}
-	realtimeHub.Publish(RealtimeEvent{Type: "receipt", ChatID: chatJID.String(), MessageIDs: messageIDs})
-	realtimeHub.Publish(RealtimeEvent{Type: "chat", ChatID: chatJID.String()})
+	realtimeHub.Publish(RealtimeEvent{Type: "receipt", Scope: "local_read", ChatID: chatJID.String(), MessageIDs: messageIDs})
+	realtimeHub.Publish(RealtimeEvent{Type: "chat", Scope: "unread", ChatID: chatJID.String()})
 	return unread, nil
 }

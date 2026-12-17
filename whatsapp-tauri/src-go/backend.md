@@ -78,7 +78,7 @@ Sends text or a staged attachment (`mediaId` from `POST /api/media/upload`) with
 - `GET /api/media/{messageId}?chatId={chatId}`: loopback-only (desktop or localhost:3000/1420). Add `&preview=metadata` for local SQLite `{mime, size, thumbnail}` without downloading from WhatsApp; otherwise serves from a bounded 128 MiB local `media-cache/` (populated on download and outgoing upload) or downloads from WhatsApp and streams with `Content-Disposition: attachment`, `ETag`, and `304` revalidation.
 
 ## Real-time Events (`GET /api/events`)
-SSE stream with 25s keep-alive heartbeats (`:\n\n`) and optional `?filter=incoming` to receive only incoming `message` events. Events: `message`, `receipt`, `chat`, `contact`, `sync` (`syncType`, `progress`, `syncState`, `metrics`), `resync`.
+SSE stream with 25s keep-alive heartbeats (`:\n\n`) and optional `?filter=incoming` to receive only incoming `message` events. Events: `auth` (carries `{status, paired, qr, error}` on auth transitions), `message`, `receipt` (with `scope: "local_read"` for local read updates), `chat` (with `scope: "meta"|"pins"|"roster"|"unread"`), `contact`, `sync` (`syncType`, `progress`, `syncState`, `metrics`), `resync`.
 - Live incoming messages (`"incoming": true`) and `sync` updates publish immediately; other invalidations coalesce during active history syncs and flush every minute and on completion.
 - New subscribers receive current active sync snapshots; slow subscribers receive `resync` with `syncState: "reset"`.
 

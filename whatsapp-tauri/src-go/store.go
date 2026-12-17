@@ -523,7 +523,7 @@ func (s *UserDataStore) applyChatState(jid types.JID, query string, args ...any)
 	if n, err := res.RowsAffected(); err != nil {
 		return err
 	} else if n > 0 {
-		realtimeHub.Publish(RealtimeEvent{Type: "chat", ChatID: id})
+		realtimeHub.Publish(RealtimeEvent{Type: "chat", Scope: "meta", ChatID: id})
 	}
 	return nil
 }

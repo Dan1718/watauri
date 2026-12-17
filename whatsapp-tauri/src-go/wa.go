@@ -1393,6 +1393,9 @@ func (wa *WAManager) sendOutgoing(ctx context.Context, chatID, text, clientSendI
 		msg.MediaType, _, msg.AttachmentName, msg.MediaPayload = attachmentFromMessage(wire, true)
 		if len(msg.MediaPayload) > 0 {
 			msg.AttachmentName = att.name
+			if _, _, _, media := getAttachment(wire); media != nil {
+				wa.store.storeCachedMedia(mediaCacheKey(chatID, msg.ID, media), att.file)
+			}
 		}
 	}
 	if msg.Quote != nil || len(mentions) > 0 {

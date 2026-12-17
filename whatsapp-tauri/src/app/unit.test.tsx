@@ -3,7 +3,7 @@ import { EditorState } from "@codemirror/state";
 import { unzipSync } from "fflate";
 import type { ContextType } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { fetchAttachment, sendBackendAttachment } from "./backend";
+import { clearRequestCache, fetchAttachment, request, sendBackendAttachment } from "./backend";
 import { messageQuery } from "./components/message-search";
 import ChatInfoPanel from "./components/tab-active-panel/chat-info-panel";
 import { composerMarks, findEmojiByShortcode, getEmojiShortcode, groupMembers, mentionField, mentionQuery, searchEmojiShortcodes, searchMembers, selectMember, serializeMentions } from "./components/tab-active-panel/composer-input";
@@ -16,7 +16,7 @@ import { ChatsContext, mergeChatUpdates, type Chat, type Contact, type Message }
 import { contactAliasKey, contactMatches, createContactLookup, resolveChatContact, resolveContactDisplayName, resolveGroupMention, resolveMentions, resolveMessageIdentity } from "./utils";
 
 const originalFetch = globalThis.fetch;
-afterEach(() => { globalThis.fetch = originalFetch; });
+afterEach(() => { globalThis.fetch = originalFetch; clearRequestCache(); });
 
 const contact = (fields: Partial<Contact> & Pick<Contact, "id">): Contact => ({ displayName: "Unknown contact", contactAvatar: "", statusMessage: "", ...fields });
 const msg = (id: string, extra: Partial<Message> = {}): Message => ({ id, contactId: "sender", message: id, timestamp: 1, isSentFromUser: false, read: false, ...extra });
@@ -412,4 +412,20 @@ test("revision updates replace the original bubble and remove personal deletions
   expect(revoked[0].change).toBe("revoke");
   expect(mergeMessages(revoked, [{ ...own, change: "delete" }])).toEqual([other]);
   expect(mergeMessages([], [{ ...own, change: "delete" }], true)).toEqual([]);
+});
+
+test("request revalidates GET responses with If-None-Match and reuses cached JSON on 304", async () => {
+  const seenHeaders: (string | null)[] = [];
+  let calls = 0;
+  globalThis.fetch = (async (_input, init) => {
+    calls++;
+    seenHeaders.push(new Headers(init?.headers).get("If-None-Match"));
+    if (calls === 1) return Response.json({ count: 1 }, { headers: { ETag: '"v1"' } });
+    if (calls === 2) return new Response(null, { status: 304, headers: { ETag: '"v1"' } });
+    return Response.json({ count: 2 }, { headers: { ETag: '"v2"' } });
+  }) as typeof fetch;
+  expect(await request<{ count: number }>("/api/profile")).toEqual({ count: 1 });
+  expect(await request<{ count: number }>("/api/profile")).toEqual({ count: 1 });
+  expect(await request<{ count: number }>("/api/profile")).toEqual({ count: 2 });
+  expect(seenHeaders).toEqual([null, '"v1"', '"v1"']);
 });

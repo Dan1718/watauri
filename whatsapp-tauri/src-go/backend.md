@@ -2,7 +2,7 @@
 
 ## Shared development data
 
-`bun run dev:app` from `whatsapp-tauri` runs the development sidecar in `~/.local/share/watauri-dev` (`wa-session.db`, `userdata.db`, `avatars/`). Quit the running app from the tray before launching another worktree's sidecar. To reuse an already-running backend built with `bun run build:backend`, start it in `~/.local/share/watauri-dev` and run `WATAURI_DEV_BACKEND=external bun run dev:app`. The backend binds port `8090` before opening databases.
+`bun run dev:app` from `whatsapp-tauri` runs the development sidecar in `~/.local/share/watauri-dev` (`wa-session.db`, `userdata.db`, `avatars/`, `media-cache/`, `sync-progress.log`). Quit the running app from the tray before launching another worktree's sidecar. To reuse an already-running backend built with `bun run build:backend`, start it in `~/.local/share/watauri-dev` and run `WATAURI_DEV_BACKEND=external bun run dev:app`. The backend binds port `8090` before opening databases.
 
 Base URL: `http://127.0.0.1:8090` (binds `:8090`, permissive CORS `Access-Control-Allow-Origin: *` for local dev). JSON responses of 256+ bytes compress with pooled `gzip` when `Accept-Encoding: gzip` is sent. `GET` JSON routes emit content-hashed `ETag` headers and return `304 Not Modified` on matching `If-None-Match`.
 
@@ -20,7 +20,7 @@ Base URL: `http://127.0.0.1:8090` (binds `:8090`, permissive CORS `Access-Contro
 | --- | --- |
 | `GET /health` | Returns `{"name":"whatsapp-tauri","status":"ok","mode":"go"\|"whatsmeow"}`. |
 | `GET /api/auth/status` | Returns `{status, paired, qr, error}`. `status`: `unauthenticated`, `connecting`, `reconnecting`, `offline`, `connected`, `client_outdated`, `cache_unavailable`, `session_ended`. |
-| `POST /api/auth/start` | Starts QR pairing when `unauthenticated` (no-op otherwise); 30s initial QR timeout. |
+| `POST /api/auth/start` | Starts QR pairing when `unauthenticated` (no-op otherwise); uses a cached WhatsApp Web version for up to 24 hours before fetching a fresh version on startup. 30s initial QR timeout. |
 | `POST /api/auth/logout` | Revokes the whatsmeow session and enters `session_ended`. |
 | `POST /api/auth/reset` | Disconnects, deletes the stored whatsmeow device record, and enters `session_ended`. |
 
@@ -46,26 +46,26 @@ Serves locally cached preview-size raster avatars by opaque 32-hex asset ID (`X-
 
 ### `GET /api/chats/:id`
 Returns cursor-paginated `MessagePage` (`messages`, `nextCursor`, `latestCursor`, `olderCursor`, `newerCursor`, `hasMore`, `hasOlder`, `hasNewer`, optional `anchorMessageId`), ordered oldest-to-newest.
-- Query params: `limit` (1–200, default 100), `before` (older time cursor), `after` (revision delta or `afterTime` cursor), `anchor=oldestUnread` or `anchor=message:<id>` (404 if missing).
+- Query params: `limit` (1–200, default 100), `before` (older time cursor), `after` (revision delta or `afterTime` cursor), `anchor=oldestUnread` or `anchor=message:<id>` (404 if missing; cannot be combined with `before` or `after`).
 - Messages include `quote`, ordered `mentionedJids`, `groupMentions` (`[{groupJid, groupSubject?}]` extracted from `ContextInfo.groupMentions`, unwrapping `GroupMentionedMessage` envelopes), `mentionsEveryone` (boolean derived from bit 0 of `ContextInfo.nonJIDMentions` / `WebMessageInfo.nonJIDMentions` in group chats), `reactions` (array of `{emoji, senderId, timestamp}`), `ownReaction`, `change` (`edit`|`revoke`|`delete` in delta queries), `mediaType`, and `attachmentName`.
 
 ### `GET /api/messages/search`
 Full-text FTS5 search over local non-deleted messages (excluding `status@broadcast`), sorted newest-first.
-- Params: `q` (≤512B; prefixes + quoted phrases), `chatId`, `senderId` (up to 3 aliases, or `me`), `mediaType` (`image`|`video`|`audio`|`document`), `after`/`before` (RFC3339), `limit` (1–100, default 30), `offset` (≥0).
+- Params: `q` (≤512B; prefixes + quoted phrases), `chatId`, `senderId` (up to 3 aliases, or `me` alone), `mediaType` (`image`|`video`|`audio`|`document`), `after`/`before` (RFC3339 / RFC3339Nano, `after < before`), `limit` (1–100, default 30), `offset` (≥0).
 
 ### `POST /api/chats/:id/send`
-Sends text or a staged attachment (`mediaId` from `POST /api/media/upload`) with optional `clientSendId`, `replyToId`, and ordered `mentionedJids` (validated against `@<user>` tokens for groups).
+Sends text (1–4096 bytes when no `mediaId`) or a staged attachment (`mediaId` from `POST /api/media/upload`, optional caption ≤4096 bytes) with optional `clientSendId` (≤128 bytes), `replyToId`, and ordered `mentionedJids` (validated against `@<user>` tokens for groups).
 - Returns `200` on WhatsApp acknowledgement and persists asynchronously via the priority outgoing queue (capturing in-flight receipts in memory before commit). Audio cannot have a caption (`400`); missing target/token returns `404`; offline returns `503`.
 
 ### Message Actions
-- `POST /api/chats/:id/change`: `{"kind":"edit"|"delete"|"revoke","id":"...","text":"...","mentions":[]}`. Enforces ownership, 15m edit / 48h revoke windows, and app-state delete-for-me; `pending_changes` reconciles out-of-order events.
-- `POST /api/chats/:id/reactions`: `{"id":"...","emoji":"👍"}` (empty string removes). Stored in `reactions` keyed by `(chat_jid, target, reactor)` with timestamp ordering.
+- `POST /api/chats/:id/change`: `{"kind":"edit"|"delete"|"revoke","id":"...","text":"...","mentions":[]}`. Enforces ownership, 15m edit (text and `image`/`video`/`document` captions) / 48h revoke windows, and app-state delete-for-me; `pending_changes` reconciles out-of-order events.
+- `POST /api/chats/:id/reactions`: `{"id":"...","emoji":"👍"}` (empty string removes; non-empty must be one emoji/symbol grapheme cluster ≤128 bytes). Stored in `reactions` keyed by `(chat_jid, target, reactor)` with timestamp ordering.
 - `GET` / `POST /api/chats/:id/pins`: returns up to 3 active pins (preserving `mentionedJids`, `groupMentions`, and `mentionsEveryone`); `POST {"id":"...","seconds":0|86400|604800|2592000}` validates direct/group chat and sender JIDs, checks group permissions, enforces 3-pin limit (`409` on adding a 4th), and syncs natively.
-- `POST /api/chats/:id/forward`: `{"messageIds":[...],"recipients":[...]}` (1–20 unique recipients). Reuses stored media refs (excluding view-once/ephemeral), omits quotes/mentions, returns per-recipient `[{recipient, failed}]`.
+- `POST /api/chats/:id/forward`: `{"messageIds":[...],"recipients":[...]}` (1–20 unique non-AD recipients). Reuses stored media refs (excluding view-once/ephemeral), omits quotes/mentions, returns per-recipient `[{recipient, failed}]`.
 
 ## Chat State & Read Receipts
 - `POST /api/chats/:id/read`: advances local read boundary through `messageIds` (or latest if omitted), returns `{"unreadCount": N}`. Queues WhatsApp read receipts when enabled unless `sendReceipt: false`.
-- `POST /api/read-receipts`: `{"enabled": bool}` toggles receipt sending and clears `pending_reads` when disabled.
+- `POST /api/read-receipts`: `{"enabled": bool}` (`POST`-only) toggles receipt sending and clears `pending_reads` when disabled.
 - `POST /api/chats/:id/reminder`: `{"enabled": bool}` toggles manual unread reminder (`204`).
 - `PUT /api/chats/:id/archive`: `{"archived": bool}` syncs archive app-state (clearing pin on archive) and saves locally (`204`).
 - `POST /api/chats/:id/pin`: `{"pinned": bool}` syncs whole-chat pin (max 3, `409` on 4th) (`204`).
@@ -78,9 +78,9 @@ Sends text or a staged attachment (`mediaId` from `POST /api/media/upload`) with
 - `GET /api/media/{messageId}?chatId={chatId}`: loopback-only (desktop or localhost:3000/1420). Add `&preview=metadata` for local SQLite `{mime, size, thumbnail}` without downloading from WhatsApp; otherwise serves from a bounded 128 MiB local `media-cache/` (populated on download and outgoing upload) or downloads from WhatsApp and streams with `Content-Disposition: attachment`, `ETag`, and `304` revalidation.
 
 ## Real-time Events (`GET /api/events`)
-SSE stream with 25s keep-alive heartbeats (`:\n\n`) and optional `?filter=incoming` to receive only incoming `message` events. Events: `auth` (carries `{status, paired, qr, error}` on connection, reconnection and auth transitions), `message`, `receipt` (with `scope: "local_read"` for local read updates), `chat` (with `scope: "meta"|"pins"|"roster"|"unread"`), `contact`, `sync` (`syncType`, `progress`, `syncState`, `metrics`), `resync`.
+SSE stream with a 32-event buffer per subscriber, 25s keep-alive heartbeats (`:\n\n`) and optional `?filter=incoming` to receive only incoming `message` events. Events: `auth` (carries `{status, paired, qr, error}` on connection, reconnection and auth transitions), `message`, `receipt` (with `scope: "local_read"` for local read updates), `chat` (with `scope: "meta"|"pins"|"roster"|"unread"`), `contact`, `sync` (`syncType`, `progress`, `syncState`, `metrics`), `resync`.
 - Live incoming messages (`"incoming": true`) and `sync` updates publish immediately; other invalidations coalesce during active history syncs and flush every minute and on completion.
 - Each unfiltered stream starts with the current `auth` snapshot before active sync snapshots. The incoming-only stream skips both. Slow subscribers receive `resync` with `syncState: "reset"`.
 
 ## Error Responses
-Errors return `{"error":"..."}` JSON (or plain text for `405` / bare `404`): `400` invalid input/cursor, `401` unpaired, `403` forbidden, `404` missing resource, `405` wrong method, `409` pin limit, `502` upstream WhatsApp error, `503` offline/unavailable.
+Errors return `{"error":"..."}` JSON (or plain text for `405` / bare `404`): `400` invalid input/cursor, `401` unpaired, `403` forbidden, `404` missing resource, `405` wrong method, `409` pin limit, `413` upload >32 MiB, `500` internal/persistence failure, `502` upstream WhatsApp error, `503` offline/unavailable.

@@ -418,6 +418,16 @@ func (h *EventHub) SubscriberCount() int {
 	return len(h.subscribers)
 }
 
+func eventFrame(ev RealtimeEvent) string {
+	kind := ev.Type
+	ev.Type = ""
+	payload, err := json.Marshal(ev)
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("event: %s\ndata: %s\n\n", kind, payload)
+}
+
 func handleEventsWithHub(w http.ResponseWriter, r *http.Request, hub *EventHub) {
 	if r.Method != http.MethodGet {
 		methodNotAllowed(w, http.MethodGet)
@@ -439,6 +449,13 @@ func handleEventsWithHub(w http.ResponseWriter, r *http.Request, hub *EventHub) 
 		w.Header().Set(k, v)
 	}
 	w.WriteHeader(http.StatusOK)
+	// Subscribe first so transitions during the snapshot are also queued.
+	if !incomingOnly {
+		snap := wa.authSnapshot()
+		if _, err := io.WriteString(w, eventFrame(RealtimeEvent{Type: "auth", Auth: &snap})); err != nil {
+			return
+		}
+	}
 	flusher.Flush()
 	ticker := time.NewTicker(realtimeHeartbeat)
 	defer ticker.Stop()
@@ -454,12 +471,7 @@ func handleEventsWithHub(w http.ResponseWriter, r *http.Request, hub *EventHub) 
 			if incomingOnly && (ev.Type != "message" || !ev.Incoming) {
 				continue
 			}
-			evType := ev.Type
-			wire := ev
-			wire.Type = ""
-			if payload, err := json.Marshal(wire); err == nil {
-				chunk = fmt.Sprintf("event: %s\ndata: %s\n\n", evType, payload)
-			}
+			chunk = eventFrame(ev)
 		case <-ticker.C:
 			chunk = ":\n\n"
 		}

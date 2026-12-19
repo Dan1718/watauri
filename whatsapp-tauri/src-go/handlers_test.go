@@ -605,6 +605,7 @@ func TestMediaDiskCacheServesWithoutWhatsAppAndSupports304(t *testing.T) {
 }
 
 func TestSSEIncomingFilterAndCompactFrame(t *testing.T) {
+	withTempWA(t, &WAManager{paired: true, status: "connected"})
 	hub := NewEventHub()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { handleEventsWithHub(w, r, hub) }))
 	defer srv.Close()

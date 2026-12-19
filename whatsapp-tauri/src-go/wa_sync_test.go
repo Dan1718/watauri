@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -226,7 +227,46 @@ func TestEventHubReplacesBacklogForSlowSubscribers(t *testing.T) {
 	<-done
 }
 
+func readInitialAuth(t *testing.T, scanner *bufio.Scanner, want string) {
+	t.Helper()
+	if !scanner.Scan() || scanner.Text() != "event: auth" || !scanner.Scan() {
+		t.Fatalf("missing initial auth frame: %q (%v)", scanner.Text(), scanner.Err())
+	}
+	var ev RealtimeEvent
+	must(t, json.Unmarshal([]byte(strings.TrimPrefix(scanner.Text(), "data: ")), &ev))
+	if ev.Auth == nil || ev.Auth.Status != want || !ev.Auth.Paired || !scanner.Scan() || scanner.Text() != "" {
+		t.Fatalf("unexpected auth snapshot: %+v", ev.Auth)
+	}
+}
+
+func TestSSEAuthSnapshotOnConnectAndReconnect(t *testing.T) {
+	manager := &WAManager{paired: true, status: "reconnecting"}
+	withTempWA(t, manager)
+	hub := NewEventHub()
+	hub.Publish(RealtimeEvent{Type: "sync", SyncType: "recent", SyncState: "running"})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { handleEventsWithHub(w, r, hub) }))
+	defer srv.Close()
+	client := srv.Client()
+	client.Timeout = 3 * time.Second
+	for _, status := range []string{"connected", "offline", "connected"} {
+		// Transition while disconnected, without a live event to replay.
+		manager.mu.Lock()
+		manager.status = status
+		manager.mu.Unlock()
+		resp := mustVal(client.Get(srv.URL))(t)
+		func() {
+			defer resp.Body.Close()
+			scanner := bufio.NewScanner(resp.Body)
+			readInitialAuth(t, scanner, status)
+			if !scanner.Scan() || scanner.Text() != "event: sync" {
+				t.Fatal("missing sync replay after auth")
+			}
+		}()
+	}
+}
+
 func TestHandleEventsStreamsEventsAndCleansUpOnDisconnect(t *testing.T) {
+	withTempWA(t, &WAManager{paired: true, status: "connected"})
 	hub := NewEventHub()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { handleEventsWithHub(w, r, hub) }))
 	defer srv.Close()
@@ -238,6 +278,7 @@ func TestHandleEventsStreamsEventsAndCleansUpOnDisconnect(t *testing.T) {
 	waitUntil(t, time.Second, "subscriber not registered", func() bool { return hub.SubscriberCount() == 1 })
 	hub.Publish(RealtimeEvent{Type: "message", ChatID: "chat-1", MessageIDs: []string{"msg-1"}})
 	scanner, got := bufio.NewScanner(resp.Body), ""
+	readInitialAuth(t, scanner, "connected")
 	for range 2 {
 		if !scanner.Scan() {
 			resp.Body.Close()

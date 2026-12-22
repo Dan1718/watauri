@@ -285,7 +285,7 @@ export function MessageActions({ chat, canSend, columnClassName, aside, containe
       )}
       {notice && <div role="status" className="absolute top-16 z-40 rounded-lg bg-[#303537] px-4 py-2 text-sm text-white">{notice}</div>}
       <dialog ref={picker} aria-modal="true" aria-label="Choose a reaction" onClose={() => pickReaction(undefined)}
-        className="m-auto w-[328px] max-w-[92vw] rounded-xl bg-rail backdrop:bg-black/40" onClick={(e) => { if (e.target === e.currentTarget) picker.current?.close(); }}>
+        className="m-auto w-[352px] max-w-[92vw] rounded-xl bg-rail backdrop:bg-black/40" onClick={(e) => { if (e.target === e.currentTarget) picker.current?.close(); }}>
         {reactionTarget && <EmojiPicker inline id="reaction-picker" onDismiss={() => picker.current?.close()} onSelect={(emoji) => { picker.current?.close(); void react(reactionTarget, emoji); }} />}
       </dialog>
       {changeTarget && <MessageChangeDialog chat={chat} {...changeTarget} close={() => setChangeTarget(undefined)} completed={(ids) => { setChangeTarget(undefined); if (selection) setSelection(undefined); if (quote && ids.includes(quote.id)) setQuote(undefined); }} />}

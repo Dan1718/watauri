@@ -156,7 +156,7 @@ export function EmojiPicker({ id, onSelect, onDismiss, inline }: { inline?: bool
     return () => { disposed = true; parent.replaceChildren(); };
   }, []);
   return (
-    <div id={id} role="dialog" aria-label="Emoji picker" className={inline ? "w-full" : "absolute left-0 bottom-full z-20 mb-2 w-[328px] max-w-[calc(100%+2.75rem)] rounded-xl bg-[#151617] shadow-xl"}>
+    <div id={id} role="dialog" aria-label="Emoji picker" className={inline ? "w-full" : "absolute left-0 bottom-full z-20 mb-2 w-[352px] max-w-[calc(100%+2.75rem)] rounded-xl bg-[#151617] shadow-xl"}>
       {failed && <p role="status" className="p-3 text-sm text-white">Couldn’t load the emoji picker.</p>}<div ref={container} />
     </div>
   );

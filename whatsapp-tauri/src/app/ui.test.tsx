@@ -89,6 +89,14 @@ test("catch-up, concurrent history, completion and interruption in the sidebar",
     await push({ syncType: "RECENT", progress: 100 }); expect(host.textContent).toBe("Sync complete");
     await push({ syncType: "offline", syncState: "running" }); await push({ syncType: "offline", syncState: "disconnected" });
     expect(host.textContent).toBe("");
+    await push({ syncType: "INITIAL_BOOTSTRAP", syncState: "running", metrics: { processed: 0, messagesPerSecond: 0, elapsedSeconds: 0 } });
+    expect(host.textContent).toBe("Syncing history");
+    await push({ syncType: "RECENT", syncState: "running", progress: 42, metrics: { processed: 5000, messagesPerSecond: 120.5, elapsedSeconds: 40 } });
+    expect(host.textContent).toContain("42%"); expect(host.textContent).toContain("5,000 processed"); expect(host.textContent).toContain("120.5 msg/s");
+    await push({ syncType: "INITIAL_BOOTSTRAP", syncState: "running", metrics: { processed: 0, messagesPerSecond: 0, elapsedSeconds: 0 } });
+    expect(host.textContent).toContain("42%");
+    await push({ syncType: "RECENT", syncState: "running", progress: 42, metrics: { processed: 5000, messagesPerSecond: 0, elapsedSeconds: 45 } });
+    expect(host.textContent).not.toContain("0.0 msg/s");
   });
 });
 

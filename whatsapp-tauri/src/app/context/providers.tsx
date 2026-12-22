@@ -74,6 +74,17 @@ export const RealtimeContext = createContext<{ connected: boolean; historySync: 
 export const useRealtime = () => useRequiredContext(RealtimeContext, "useRealtime");
 const EVENT_TYPES: RealtimeNotification["type"][] = ["message", "receipt", "chat", "contact", "sync", "resync", "auth"];
 
+function selectActiveSync(active: Map<string, RealtimeNotification>): RealtimeNotification | undefined {
+  const offline = active.get("offline");
+  if (offline) return offline;
+  let fallback: RealtimeNotification | undefined, best: RealtimeNotification | undefined;
+  for (const ev of active.values()) {
+    fallback = ev;
+    if ((ev.progress ?? 0) > 0 || (ev.metrics?.processed ?? 0) > 0) best = ev;
+  }
+  return best ?? fallback;
+}
+
 export function RealtimeProvider({ children, onAuthChange, onConnectionChange }: PropsWithChildren<{
   onAuthChange?: (auth: { status: string; qr: string; paired: boolean; error: string }) => void;
   onConnectionChange?: (connected: boolean) => void;
@@ -95,8 +106,8 @@ export function RealtimeProvider({ children, onAuthChange, onConnectionChange }:
         clearTimeout(completion);
         const done = event.syncState === "completed" || (event.progress ?? 0) >= 100;
         if (done || event.syncState === "disconnected" || event.syncState === "logged_out") active.delete(event.syncType);
-        else active.set(event.syncType, event);
-        const cur = active.get("offline") ?? active.values().next().value;
+        else { active.delete(event.syncType); active.set(event.syncType, event); }
+        const cur = selectActiveSync(active);
         if (cur) setHistorySync(cur);
         else if (done) { setHistorySync({ ...event, syncState: "completed" }); completion = setTimeout(() => setHistorySync(null), 2500); }
         else setHistorySync(null);

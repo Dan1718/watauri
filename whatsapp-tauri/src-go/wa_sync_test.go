@@ -344,6 +344,143 @@ func TestOfflineSyncReplaysMetricsWithoutDelayingMessages(t *testing.T) {
 	failIf(t, len(later) != 0, "completed sync replayed")
 }
 
+func TestHistorySyncProgressLifecycle(t *testing.T) {
+	newTestStore(t)
+	oldHub, hub := realtimeHub, NewEventHub()
+	realtimeHub = hub
+	defer func() { realtimeHub = oldHub }()
+
+	drainSync := func(ch <-chan RealtimeEvent) []RealtimeEvent {
+		var out []RealtimeEvent
+		for {
+			select {
+			case ev := <-ch:
+				if ev.Type == "sync" {
+					out = append(out, ev)
+				}
+			default:
+				return out
+			}
+		}
+	}
+	updates, closeUpdates := hub.Subscribe()
+	defer closeUpdates()
+	assertNoCoalescing := func(label string) {
+		t.Helper()
+		hub.Publish(RealtimeEvent{Type: "receipt"})
+		for {
+			select {
+			case ev := <-updates:
+				if ev.Type == "receipt" {
+					return
+				}
+			default:
+				t.Fatalf("%s left history sync coalescing active", label)
+			}
+		}
+	}
+
+	// Verify final-chunk classification for explicit non-zero progress vs nil/zero progress.
+	failIf(t, historySyncChunkFinal(&waHistorySync.HistorySync{SyncType: waHistorySync.HistorySync_ON_DEMAND.Enum(), Progress: proto.Uint32(40)}), "explicit progress 40 on ON_DEMAND should not be final")
+	failIf(t, !historySyncChunkFinal(&waHistorySync.HistorySync{SyncType: waHistorySync.HistorySync_ON_DEMAND.Enum()}), "nil progress on ON_DEMAND should be final")
+	failIf(t, !historySyncChunkFinal(&waHistorySync.HistorySync{SyncType: waHistorySync.HistorySync_INITIAL_STATUS_V3.Enum(), Progress: proto.Uint32(0)}), "explicit 0 progress on INITIAL_STATUS_V3 should be final")
+	failIf(t, historySyncChunkFinal(&waHistorySync.HistorySync{SyncType: waHistorySync.HistorySync_RECENT.Enum(), Progress: proto.Uint32(0)}), "explicit 0 progress on RECENT should not be final")
+
+	m := &WAManager{store: store}
+
+	// Metadata-only chunk (Progress == nil): emits no sidebar sync event and releases coalescing on completion.
+	m.processHistoryChunk(&waHistorySync.HistorySync{
+		SyncType: waHistorySync.HistorySync_INITIAL_STATUS_V3.Enum(),
+	}, false, nil)
+	failf(t, len(drainSync(updates)) != 0, "metadata-only chunk emitted sync events")
+	assertNoCoalescing("metadata-only chunk")
+
+	// Single-shot message chunk (INITIAL_BOOTSTRAP, Progress == nil): emits running -> completed and clears snapshot.
+	m.processHistoryChunk(&waHistorySync.HistorySync{
+		SyncType:      waHistorySync.HistorySync_INITIAL_BOOTSTRAP.Enum(),
+		Conversations: []*waHistorySync.Conversation{{ID: proto.String("123@s.whatsapp.net")}},
+	}, false, nil)
+	bootEvents := drainSync(updates)
+	failf(t, len(bootEvents) != 2 || bootEvents[0].SyncState != "running" || bootEvents[1].SyncState != "completed" || bootEvents[1].Progress != nil, "bootstrap sync events=%+v", bootEvents)
+	assertNoCoalescing("bootstrap chunk")
+	snapAfterBoot, closeBoot := hub.Subscribe()
+	failIf(t, len(snapAfterBoot) != 0, "completed single-shot sync replayed to new subscriber")
+	closeBoot()
+
+	// Multi-chunk RECENT: chunk 1 records lastRate via finishHistorySyncChunk; chunk 2 carries it on begin only and completes at 100%.
+	chunk1Data := &waHistorySync.HistorySync{
+		SyncType:   waHistorySync.HistorySync_RECENT.Enum(),
+		ChunkOrder: proto.Uint32(1),
+		Progress:   proto.Uint32(3),
+	}
+	m.processHistoryChunk(chunk1Data, false, nil)
+	chunk1 := drainSync(updates)
+	failf(t, len(chunk1) != 2 || chunk1[0].SyncState != "running" || chunk1[1].SyncState != "running" || chunk1[1].Progress == nil || *chunk1[1].Progress != 3, "chunk1 events=%+v", chunk1)
+	m.historySyncMu.Lock()
+	recentSt, recentGen := m.historySyncs["RECENT"], m.historySyncGen
+	m.historySyncMu.Unlock()
+	m.finishHistorySyncChunk(chunk1Data, recentSt, recentGen, historySyncStats{messagesSeen: 500}, 250)
+
+	m.processHistoryChunk(&waHistorySync.HistorySync{
+		SyncType:   waHistorySync.HistorySync_RECENT.Enum(),
+		ChunkOrder: proto.Uint32(2),
+		Progress:   proto.Uint32(100),
+	}, false, nil)
+	chunk2 := drainSync(updates)
+	failf(t, len(chunk2) != 2 || chunk2[0].Metrics == nil || chunk2[0].Metrics.Processed != 500 || chunk2[0].Metrics.MessagesPerSecond != 250 || chunk2[1].Metrics == nil || chunk2[1].Metrics.MessagesPerSecond != 0 || chunk2[1].SyncState != "completed" || chunk2[1].Progress == nil || *chunk2[1].Progress != 100, "chunk2 events=%+v", chunk2)
+	assertNoCoalescing("completed RECENT sync")
+	snapAfterRecent, closeRecent := hub.Subscribe()
+	failIf(t, len(snapAfterRecent) != 0, "completed RECENT sync replayed to new subscriber")
+	closeRecent()
+
+	// Mid-chunk logout: endSession clears state and prevents the in-flight chunk from resurrecting syncProgress or historySyncs.
+	m.historyWrites.acquire(false, false)
+	doneChunk := make(chan struct{})
+	go func() {
+		defer close(doneChunk)
+		m.processHistoryChunk(&waHistorySync.HistorySync{
+			SyncType:      waHistorySync.HistorySync_RECENT.Enum(),
+			ChunkOrder:    proto.Uint32(1),
+			Progress:      proto.Uint32(40),
+			Conversations: []*waHistorySync.Conversation{{ID: proto.String("456@s.whatsapp.net")}},
+		}, false, nil)
+	}()
+	select {
+	case ev := <-updates:
+		failf(t, ev.Type != "sync" || ev.SyncType != "RECENT" || ev.SyncState != "running", "unexpected initial chunk event=%+v", ev)
+	case <-time.After(time.Second):
+		t.Fatal("chunk did not publish running state")
+	}
+	staleGen := m.historySyncGeneration()
+	m.endSession()
+	logoutEvents := drainSync(updates)
+	failf(t, len(logoutEvents) != 1 || logoutEvents[0].SyncType != "RECENT" || logoutEvents[0].SyncState != "logged_out", "logout sync events=%+v", logoutEvents)
+	m.historyWrites.release()
+	<-doneChunk
+	failf(t, len(drainSync(updates)) != 0, "in-flight chunk published sync events after logout")
+	assertNoCoalescing("mid-chunk logout")
+	m.historySyncMu.Lock()
+	remaining := len(m.historySyncs)
+	m.historySyncMu.Unlock()
+	failf(t, remaining != 0, "historySyncs not empty after mid-chunk logout: %d", remaining)
+	snapAfterLogout, closeLogout := hub.Subscribe()
+	failIf(t, len(snapAfterLogout) != 0, "logged-out sync replayed to new subscriber")
+	closeLogout()
+
+	// Stale queued chunk from before logout is skipped without recreating historySyncs or coalescing.
+	m.processHistoryChunkGen(&waHistorySync.HistorySync{
+		SyncType:   waHistorySync.HistorySync_RECENT.Enum(),
+		ChunkOrder: proto.Uint32(2),
+		Progress:   proto.Uint32(45),
+	}, false, nil, staleGen)
+	failf(t, len(drainSync(updates)) != 0, "stale queued chunk emitted sync events after logout")
+	assertNoCoalescing("stale queued chunk after logout")
+	m.historySyncMu.Lock()
+	remaining = len(m.historySyncs)
+	m.historySyncMu.Unlock()
+	failf(t, remaining != 0, "stale queued chunk recreated historySyncs: %d", remaining)
+}
+
 // --- Group Roster Sync & History Batches ---
 
 func snapshotMembers(n int) []types.GroupParticipant {

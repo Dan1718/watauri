@@ -21,17 +21,18 @@ export function SyncIndicator() {
   if (!sync) return null;
   const done = sync.syncState === "completed", offline = sync.syncType === "offline";
   const label = done ? "Sync complete" : offline ? "Syncing messages" : "Syncing history", percent = offline || !sync.progress ? undefined : sync.progress;
+  const metrics = sync.metrics && (sync.metrics.processed > 0 || sync.metrics.elapsedSeconds > 0) ? sync.metrics : undefined;
   return (
     <div className="mx-2 shrink-0 rounded-xl bg-accent/[0.08] px-3 py-2.5 text-white">
       <div className="flex items-center gap-2 text-sm font-medium" role="status">
         {done ? <CheckCircleIcon aria-hidden weight="fill" className="size-4 text-accent" /> : <ArrowsClockwiseIcon aria-hidden className="size-4 text-accent motion-safe:animate-spin" />}
         {label}{!done && percent !== undefined && <span className="ml-auto tabular-nums">{percent}%</span>}
       </div>
-      {sync.metrics && (
+      {metrics && (
         <div className="mt-1 flex flex-wrap gap-x-2 text-xs tabular-nums text-white/70">
-          <span>{sync.metrics.processed.toLocaleString()} processed</span>
-          {!done && sync.metrics.elapsedSeconds > 0 && <span>· {sync.metrics.messagesPerSecond.toFixed(1)} msg/s</span>}
-          <span>· {duration(sync.metrics.elapsedSeconds)}</span>
+          <span>{metrics.processed.toLocaleString()} processed</span>
+          {!done && metrics.elapsedSeconds > 0 && metrics.messagesPerSecond > 0 && <span>· {metrics.messagesPerSecond.toFixed(1)} msg/s</span>}
+          <span>· {duration(metrics.elapsedSeconds)}</span>
         </div>
       )}
       {!done && (

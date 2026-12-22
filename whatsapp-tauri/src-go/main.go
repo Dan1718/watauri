@@ -320,9 +320,6 @@ func (h *EventHub) BeginHistorySync(syncType string) {
 	}
 	wasActive := len(h.syncTypes) > 0
 	h.syncTypes[syncType] = struct{}{}
-	ev := RealtimeEvent{Type: "sync", Progress: new(0), SyncType: syncType}
-	h.syncProgress[syncType] = ev
-	h.publishLocked(ev)
 	if !wasActive {
 		var flush func()
 		flush = func() {
@@ -342,6 +339,7 @@ func (h *EventHub) BeginHistorySync(syncType string) {
 func (h *EventHub) EndHistorySync(syncType string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	delete(h.syncProgress, syncType)
 	if delete(h.syncTypes, syncType); len(h.syncTypes) > 0 {
 		return
 	}

@@ -80,22 +80,43 @@ export default function ChatInfoPanel({ chatId, contact, group, messages, userId
   const visibleMedia = showAll ? media.filter((m) => mediaCategory(m) === mediaFilter) : media.slice(0, 4);
   const visibleCommonGroups = commonGroups.filter((c) => (c.groupName ?? getDisplayNameFromJid(c.id)).toLowerCase().includes(commonGroupSearch.toLowerCase()));
   const headerToggles = [
-    { active: muted, busy: muteAction.busy, pos: "left-0", label: muted ? "Unmute chat" : "Mute chat", Icon: muted ? BellSlashIcon : BellIcon, run: () => muteAction.run(() => setChatMuted(chatId, !muted)) },
-    { active: pinned, busy: pinAction.busy, pos: "right-0", label: pinned ? "Unpin chat" : "Pin chat", Icon: pinned ? PushPinSlashIcon : PushPinIcon, run: () => pinAction.run(() => setChatPinned(chatId, !pinned)) },
+    { id: "mute", active: muted, busy: muteAction.busy, label: muted ? "Unmute chat" : "Mute chat", Icon: muted ? BellSlashIcon : BellIcon, run: () => muteAction.run(() => setChatMuted(chatId, !muted)) },
+    { id: "pin", active: pinned, busy: pinAction.busy, label: pinned ? "Unpin chat" : "Pin chat", Icon: pinned ? PushPinSlashIcon : PushPinIcon, run: () => pinAction.run(() => setChatPinned(chatId, !pinned)) },
   ];
+  const closeLabel = group ? "Close group info" : "Close contact info";
+  const actionErrors = [pinAction.error, archiveAction.error, muteAction.error].filter(Boolean);
 
   return (
     <aside ref={asideRef} tabIndex={-1} aria-label={group ? "Group info" : "Contact info"}
       onKeyDown={(e) => { if (e.key === "Escape" && !e.defaultPrevented && !isImeEvent(e.nativeEvent) && isPlainKey(e.nativeEvent) && dismissInfoLayer()) { e.preventDefault(); e.stopPropagation(); } }}
       className="relative flex h-full w-[min(366px,40%)] min-w-72 shrink-0 flex-col overflow-hidden border-l border-white/10 bg-panel text-white outline-none @max-[700px]:absolute @max-[700px]:inset-0 @max-[700px]:w-full [&_button]:cursor-pointer">
+      <header className="flex shrink-0 items-center justify-between gap-2 px-4 pb-1 pt-3">
+        <div className="flex items-center gap-1">
+          {headerToggles.map(({ id, active, busy, label, Icon, run }) => (
+            <button key={id} type="button" aria-label={label} title={label} aria-pressed={active} disabled={!chat || busy} onClick={() => void run()}
+              className={`flex size-8 items-center justify-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-emerald-400 disabled:cursor-not-allowed disabled:opacity-40 ${active ? "bg-emerald-400/15 text-emerald-400 enabled:hover:bg-emerald-400/25" : "text-white/75 enabled:hover:bg-white/10 enabled:hover:text-white"}`}>
+              <Icon aria-hidden size={20} />
+            </button>
+          ))}
+        </div>
+        <div className="flex items-center gap-2">
+          {group && <button type="button" className={`${GREEN_BTN} h-8 px-2`}>Edit</button>}
+          {onClose && (
+            <button type="button" aria-label={closeLabel} title={closeLabel} aria-keyshortcuts="Escape" onClick={onClose}
+              className="flex size-8 items-center justify-center rounded-full text-white/75 transition-colors hover:bg-white/10 hover:text-white focus-visible:outline-2 focus-visible:outline-emerald-400">
+              <XIcon aria-hidden size={18} weight="bold" />
+            </button>
+          )}
+        </div>
+      </header>
+      {actionErrors.length > 0 && (
+        <div className="shrink-0 space-y-1 px-5 py-1 text-center">
+          {actionErrors.map((err) => <p key={err} role="alert" className="text-sm text-red-300">{err}</p>)}
+        </div>
+      )}
       <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-8">
-        <section className="relative flex flex-col items-center pb-3 pt-8 text-center">
-          {group && <button type="button" className={`${GREEN_BTN} absolute right-0 top-5 px-1`}>Edit</button>}
-          <div className="relative mb-4 flex w-full justify-center pb-6">
-            <div className="rounded-full ring-1 ring-white/10"><Profile size="24" url={group?.avatar || contact?.contactAvatar} isGroup={Boolean(group)} /></div>
-            {headerToggles.map(({ active, busy, pos, label, Icon, run }) => <button key={pos} type="button" aria-label={label} aria-pressed={active} disabled={!chat || busy} onClick={() => void run()} className={`absolute bottom-0 ${pos} flex size-11 items-center justify-center rounded-full border transition-colors focus-visible:outline-2 focus-visible:outline-emerald-400 ${active ? "border-emerald-400/60 bg-emerald-400 text-[#07130d] hover:bg-[#34d399]" : "border-white/10 bg-white/7 text-white/75 hover:bg-white/12"}`}><Icon aria-hidden size={22} /></button>)}
-          </div>
-          {[pinAction.error, archiveAction.error, muteAction.error].filter(Boolean).map((err) => <p key={err} role="alert" className="text-sm text-red-300">{err}</p>)}
+        <section className="flex flex-col items-center pb-3 pt-2 text-center">
+          <div className="mb-3 rounded-full ring-1 ring-white/10"><Profile size="24" url={group?.avatar || contact?.contactAvatar} isGroup={Boolean(group)} /></div>
           <h3 className="max-w-full truncate text-xl font-semibold">{group?.name ?? contact?.displayName}</h3>
           {group ? <button type="button" className={`${GREEN_BTN} mt-1 px-1 font-normal`}>Add a description</button> : <p className="mt-1 text-sm text-white/50">{contact?.statusMessage || "Online"}</p>}
         </section>

@@ -664,3 +664,49 @@ test("MessageActions shares active pins with ChatInfoPanel, loads off-window tar
     expect(host.querySelector('[aria-label="Pinned messages"]')).toBeNull();
   });
 });
+
+test("ChatInfoPanel top bar places mute and pin on the left, edit and close on the right, and keeps action errors above the scroll area", async () => {
+  await withDom({}, async (root, host) => {
+    const setChatMuted = mock(async () => {}), setChatPinned = mock(async () => {}), onClose = mock(() => {});
+    const groupChat: Chat = { id: "team@g.us", contactId: [], groupName: "Team", unreadCount: 0, read: true, group: true, favorite: false, archived: false, pinned: false, muted: false, canSend: true, messages: [] };
+    const directChat: Chat = { id: "alice@s.whatsapp.net", contactId: "alice@s.whatsapp.net", unreadCount: 0, read: true, group: false, favorite: false, archived: false, pinned: true, muted: true, canSend: true, messages: [] };
+    const chats = { chats: { complete: [groupChat, directChat] }, setChatMuted, setChatPinned, setChatArchived: async () => {} } as unknown as ContextType<typeof ChatsContext>;
+    const contacts = { contacts: [], dictionary: [], search: "", error: null, isLoading: false, getContact: () => undefined, filterContacts: () => {} } as unknown as ContextType<typeof ContactsContext>;
+    const group = { name: "Team", avatar: "", contacts: {} };
+    const contact = { id: "alice@s.whatsapp.net", displayName: "Alice", contactAvatar: "", statusMessage: "Available" };
+
+    await act(async () => root.render(
+      <ChatsContext.Provider value={chats}><ContactsContext.Provider value={contacts}>
+        <ChatInfoPanel chatId="team@g.us" contact={null} group={group} messages={[]} userId="me" onClose={onClose} />
+      </ContactsContext.Provider></ChatsContext.Provider>,
+    ));
+    const groupHeader = host.querySelector('aside[aria-label="Group info"] > header')!;
+    const groupLeft = groupHeader.children[0].querySelectorAll("button");
+    const groupRight = groupHeader.children[1].querySelectorAll("button");
+    expect(Array.from(groupLeft).map((b) => b.getAttribute("aria-label"))).toEqual(["Mute chat", "Pin chat"]);
+    expect(Array.from(groupRight).map((b) => b.getAttribute("aria-label") ?? b.textContent)).toEqual(["Edit", "Close group info"]);
+    const scrollBody = host.querySelector('aside[aria-label="Group info"] > div.overflow-y-auto')!;
+    expect(scrollBody.querySelector('button[aria-label="Mute chat"], button[aria-label="Pin chat"]')).toBeNull();
+    expect(scrollBody.textContent).toContain("Team");
+    await act(async () => { groupLeft[0].click(); groupLeft[1].click(); groupRight[1].click(); });
+    expect(setChatMuted).toHaveBeenCalledWith("team@g.us", true);
+    expect(setChatPinned).toHaveBeenCalledWith("team@g.us", true);
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    setChatMuted.mockImplementationOnce(async () => { throw new Error("Offline"); });
+    await act(async () => root.render(
+      <ChatsContext.Provider value={chats}><ContactsContext.Provider value={contacts}>
+        <ChatInfoPanel chatId="alice@s.whatsapp.net" contact={contact} group={null} messages={[]} userId="me" onClose={onClose} />
+      </ContactsContext.Provider></ChatsContext.Provider>,
+    ));
+    const contactHeader = host.querySelector('aside[aria-label="Contact info"] > header')!;
+    const contactLeft = contactHeader.children[0].querySelectorAll("button");
+    const contactRight = contactHeader.children[1].querySelectorAll("button");
+    expect(Array.from(contactLeft).map((b) => [b.getAttribute("aria-label"), b.getAttribute("aria-pressed")])).toEqual([["Unmute chat", "true"], ["Unpin chat", "true"]]);
+    expect(Array.from(contactRight).map((b) => b.getAttribute("aria-label") ?? b.textContent)).toEqual(["Close contact info"]);
+    await act(async () => { contactLeft[0].click(); });
+    const alert = host.querySelector('[role="alert"]')!;
+    expect(alert.textContent).toBe("Could not update chat mute.");
+    expect(host.querySelector('aside[aria-label="Contact info"] > div.overflow-y-auto')!.contains(alert)).toBe(false);
+  });
+});
